@@ -291,7 +291,7 @@ def import_data(
                 lambda: adressier_importer.get_adressiers(entity_records, competitions, selected_seasons),
             )
             timer.record("Équipes FFVB", duration, len(teams), "équipes")
-            
+
             fdme_importer = FdmeImporter(session=session, client=ffvb_client)
             fdme_records: list[FdmeRecord]
             fdme_records = fdme_importer.get_fdme(matches)

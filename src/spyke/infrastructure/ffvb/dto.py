@@ -134,7 +134,6 @@ class TeamRecord(Record):
     correspondant_portable: str | None = None
 
 
-
 class TeamDataRecord(Record):
     is_A_team: bool
     is_Left_team: bool
@@ -142,14 +141,16 @@ class TeamDataRecord(Record):
     players: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     liberos: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     coaches: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
-    
+
+
 class TeamSetDataRecord(Record):
     formation: str | None = None
     first_server: bool | None = None
     timeouts: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
     replacements: list[tuple[int, str, str]] = field(default_factory=list[tuple[int, str, str]])
     services: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
-        
+
+
 class SetRecord(Record):
     number: int
     score: str | None = None
@@ -157,7 +158,7 @@ class SetRecord(Record):
     right_team_data: TeamSetDataRecord | None = None
     begin_time: str | None = None
     end_time: str | None = None
-    
+
 
 @dataclass
 class FdmeRecord(Record):
@@ -173,7 +174,7 @@ class FdmeRecord(Record):
     category: str | None = None
     competition_name: str | None = None
     competition_entity: str | None = None
-    
+
     team_data: list[TeamDataRecord] = field(default_factory=list["TeamDataRecord"])
-    
+
     sets: list[SetRecord] = field(default_factory=list[SetRecord])

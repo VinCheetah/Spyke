@@ -23,5 +23,3 @@ class CalendarImporter(
                 c = calendarParser.parse(document, entity.code_ffvb, season)
                 calendards.extend(c)
         return calendards
-
-

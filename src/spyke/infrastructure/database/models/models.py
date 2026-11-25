@@ -27,8 +27,10 @@ class SeasonModel(Base):
 
     __table_args__ = (UniqueConstraint("start_year", name="uq_season_year"),)
 
+
 class EntityFfvbDB(Base):
     """Entité organisatrice FFVB (ligue, comité, nationale)."""
+
     __tablename__ = "entites_ffvb"
 
     id: Mapped[int] = mapped_column(primary_key=True)

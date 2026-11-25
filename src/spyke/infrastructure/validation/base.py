@@ -4,6 +4,7 @@ from spyke.infrastructure.ffvb.dto import Record
 
 T_RecordType = TypeVar("T_RecordType", bound=Record)
 
+
 class ValidationError(Exception):
     """Custom exception for validation errors."""
 
@@ -20,7 +21,7 @@ class ValidationResult:
         self.errors = errors or []
 
 
-class BaseValidator():
+class BaseValidator:
     """Base class for validators."""
 
     def validate(self, *records: Record) -> ValidationResult:

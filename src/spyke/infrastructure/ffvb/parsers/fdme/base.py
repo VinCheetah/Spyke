@@ -1,6 +1,3 @@
-
-
-
 from typing import Any
 import pymupdf
 
@@ -10,24 +7,20 @@ from spyke.infrastructure.sources.http import HttpDocument
 
 
 class FdmeParser(HttpDocumentParser[FdmeRecord]):
-    
     def parse_record(self, document: HttpDocument) -> FdmeRecord:
         # extract the relevant data from the document and create an FdmeRecord
         content = pymupdf.open(stream=document.body, filetype="pdf")
         assert len(content) == 1, "Expected a single-page PDF document"
         extacted_data = self.extract_data(content[0])
         print(extacted_data)
-        
-        
-        
+
     def extract_data(self, content: pymupdf.Page) -> dict[str, Any]:
         self.extract_header(content)
-    
+
     def extract_header(self, content: pymupdf.Page) -> dict[str, Any]:
         print(len(content.get_text("blocks")))
         print("\n".join(block[4].replace("\n", " [] ") for block in content.get_text("blocks")))
-    
-        
+
     def parse(
         self,
     ):
@@ -137,17 +130,21 @@ class FdmeParser(HttpDocumentParser[FdmeRecord]):
 
             execution_time = (time.perf_counter() - t0) * 1000.0
 
-            extracted_fields = sum(1 for v in [
-                hdr.match_code,
-                hdr.competition,
-                hdr.ville,
-                hdr.salle,
-                hdr.date,
-                equipe_a.nom,
-                equipe_b.nom,
-                len(arbitres_list) > 0,
-                len(sets_list) > 0,
-            ] if v)
+            extracted_fields = sum(
+                1
+                for v in [
+                    hdr.match_code,
+                    hdr.competition,
+                    hdr.ville,
+                    hdr.salle,
+                    hdr.date,
+                    equipe_a.nom,
+                    equipe_b.nom,
+                    len(arbitres_list) > 0,
+                    len(sets_list) > 0,
+                ]
+                if v
+            )
 
             # return ParseResult(
             #     success=True,

@@ -6,14 +6,16 @@ from spyke.infrastructure.sources.http import HttpDocument
 
 
 class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
-    
-    
     def get_fdme(self, matches: list[MatchRecord]) -> list[FdmeRecord]:
         parser = FdmeParser()
         fdme_documents: list[HttpDocument] = []
         fdme_records: list[FdmeRecord] = []
         for match in matches:
-            fdme_documents.append(self.client.fetch_fdme(entity_code=match.entity, season=match.season, match_code=match.code, competition=match.code[:3]))
+            fdme_documents.append(
+                self.client.fetch_fdme(
+                    entity_code=match.entity, season=match.season, match_code=match.code, competition=match.code[:3]
+                )
+            )
         for document in fdme_documents:
             fdme_records.append(parser.parse_record(document))
             print("Finished")
