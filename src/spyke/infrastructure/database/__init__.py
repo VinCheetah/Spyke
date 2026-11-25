@@ -1,5 +1,5 @@
 """Database infrastructure for Spyke."""
 
-from spyke.infrastructure.database.base import Base
+from spyke.infrastructure.database.models.base import Base
 
 __all__ = ["Base"]

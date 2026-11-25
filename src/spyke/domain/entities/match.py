@@ -52,18 +52,18 @@ class Formation:
 class SetScore:
     """Score d'un set de volleyball."""
 
-    score_a: int
-    score_b: int
+    score_home: int
+    score_away: int
 
     def __str__(self) -> str:
-        return f"{self.score_a}-{self.score_b}"
+        return f"{self.score_home}-{self.score_away}"
 
     @property
     def winner(self) -> Side | None:
-        if self.score_a > self.score_b:
-            return Side.A
-        elif self.score_b > self.score_a:
-            return Side.B
+        if self.score_home > self.score_away:
+            return Side.HOME
+        elif self.score_away > self.score_home:
+            return Side.AWAY
         return None
 
 
@@ -77,20 +77,19 @@ class MatchScore:
         return "/".join(str(set_score) for set_score in self.sets_score)
 
     def sets_score_str(self) -> str:
-        # Sous forme de sets 3/1
-        return f"{self.sets_won(Side.A)}/{self.sets_won(Side.B)}"
+        return f"{self.sets_won(Side.HOME)}/{self.sets_won(Side.AWAY)}"
 
     def sets_won(self, side: Side) -> int:
         return sum(1 for set_score in self.sets_score if set_score.winner == side)
 
     @property
     def winner(self) -> Side | None:
-        sets_a = self.sets_won(Side.A)
-        sets_b = self.sets_won(Side.B)
-        if sets_a > sets_b:
-            return Side.A
-        elif sets_b > sets_a:
-            return Side.B
+        sets_home = self.sets_won(Side.HOME)
+        sets_away = self.sets_won(Side.AWAY)
+        if sets_home > sets_away:
+            return Side.HOME
+        elif sets_away > sets_home:
+            return Side.AWAY
         return None
 
 
@@ -130,22 +129,22 @@ class Set:
     serving_side: Side | None = None
     start: Time | None = None
     end: Time | None = None
-    a_team_data: SetTeamData | None = None
-    b_team_data: SetTeamData | None = None
+    home_team_data: SetTeamData | None = None
+    away_team_data: SetTeamData | None = None
 
     @property
     def score_str(self) -> str:
-        return str(self.score) if self.score else "0-0"
+        return str(self.score) if self.score else "None"
 
     @property
     def winner(self) -> Side | None:
         return self.score.winner if self.score else None
 
     def team_data(self, side: Side) -> SetTeamData | None:
-        if side == Side.A:
-            return self.a_team_data
-        elif side == Side.B:
-            return self.b_team_data
+        if side == Side.HOME:
+            return self.home_team_data
+        elif side == Side.AWAY:
+            return self.away_team_data
 
 
 @dataclass
@@ -166,8 +165,8 @@ class Match:
     competition_id: CompetitionId
     venue_id: VenueId
 
-    a_team_id: TeamMatchId
-    b_team_id: TeamMatchId
+    home_team_id: TeamMatchId
+    away_team_id: TeamMatchId
 
     scheduled_at: DateTime
     status: MatchStatus = MatchStatus.UNKNOWN
@@ -184,10 +183,10 @@ class Match:
     parsed_at: DateTime | None = None
 
     def team_id(self, side: Side) -> TeamMatchId:
-        if side == Side.A:
-            return self.a_team_id
-        elif side == Side.B:
-            return self.b_team_id
+        if side == Side.HOME:
+            return self.home_team_id
+        elif side == Side.AWAY:
+            return self.away_team_id
 
     def winner_team_id(self) -> TeamMatchId | None:
         return self.team_id(self.score.winner) if self.score and self.score.winner else None

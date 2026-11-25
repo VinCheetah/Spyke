@@ -5,7 +5,7 @@ Modèles liés aux organisations (Club, Equipe, Saison, Competition).
 from dataclasses import dataclass, field
 
 from spyke.domain.entities.personne import CoachMatch, PlayerMatch
-from spyke.domain.enums import Category, Division, Echelon, Gender
+from spyke.domain.enums import Category, Division, Echelon, Gender, Side
 from spyke.domain.rules.categorisation import get_echelon_from_code_ffvb
 from spyke.domain.types import (
     ClubId,
@@ -116,8 +116,10 @@ class TeamMatch:
     """Équipe participant à une compétition."""
 
     id: TeamMatchId
-    name: str
     match_id: MatchId
+    team_id: TeamSeasonId
+    side: Side
+    is_away: bool
     captain: PlayerMatch
     players: list[PlayerMatch]
     liberos: list[PlayerMatch]
@@ -129,6 +131,8 @@ class TeamSeason:
     """Équipe pour une saison spécifique."""
 
     id: TeamSeasonId
+    name: str
     season_id: SeasonId
     competition_id: CompetitionId
     club_id: ClubId
+    team_matchs: list[TeamMatch] = field(default_factory=list[TeamMatch])

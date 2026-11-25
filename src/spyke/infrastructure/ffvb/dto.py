@@ -1,7 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from spyke.domain.enums import Echelon, RoleReferee
+from spyke.domain.entities.organisation import Season
+from spyke.domain.enums import Category, Echelon, Gender, RoleReferee
 
 
 class Record:
@@ -86,13 +87,14 @@ class CompetitionRecord(Record):
     name: str
     entity_code: str
     season_start: int
-    pools: list[PouleRecord] = field(default_factory=list)
+    pools: list[PouleRecord] = field(default_factory=list[PouleRecord])
 
 
 @dataclass
 class MatchRecord(Record):
     code: str
-    entity: str | None
+    entity: str
+    season: Season
     a_team: str | None
     b_team: str | None
     a_club_code: str | None
@@ -130,3 +132,48 @@ class TeamRecord(Record):
     correspondant_email: str | None = None
     correspondant_phone: str | None = None
     correspondant_portable: str | None = None
+
+
+
+class TeamDataRecord(Record):
+    is_A_team: bool
+    is_Left_team: bool
+    team_name: str | None = None
+    players: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    liberos: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    coaches: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    
+class TeamSetDataRecord(Record):
+    formation: str | None = None
+    first_server: bool | None = None
+    timeouts: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
+    replacements: list[tuple[int, str, str]] = field(default_factory=list[tuple[int, str, str]])
+    services: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
+        
+class SetRecord(Record):
+    number: int
+    score: str | None = None
+    left_team_data: TeamSetDataRecord | None = None
+    right_team_data: TeamSetDataRecord | None = None
+    begin_time: str | None = None
+    end_time: str | None = None
+    
+
+@dataclass
+class FdmeRecord(Record):
+    code: str | None = None
+    entity: str | None = None
+    season: Season | None = None
+    date: str | None = None
+    time: str | None = None
+    venue: str | None = None
+    city: str | None = None
+    journee: str | None = None
+    gender: str | None = None
+    category: str | None = None
+    competition_name: str | None = None
+    competition_entity: str | None = None
+    
+    team_data: list[TeamDataRecord] = field(default_factory=list["TeamDataRecord"])
+    
+    sets: list[SetRecord] = field(default_factory=list[SetRecord])

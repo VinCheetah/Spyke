@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from spyke.application.resolution.types import ResolutionCandidate, ResolutionResult
 from spyke.domain.enums import ResolutionStatus
 from spyke.domain.rules.categorisation import normalize_text_upper
-from spyke.infrastructure.database.models import (
+from spyke.infrastructure.database.models.models import (
     ClubModel,
     EntityResolutionModel,
     ExternalIdentifierModel,

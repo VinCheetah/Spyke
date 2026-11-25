@@ -110,8 +110,8 @@ class RoleCoach(StrEnum):
 class Side(StrEnum):
     """Côté d'une équipe sur le terrain."""
 
-    A = "A"
-    B = "B"
+    HOME = "HOME"
+    AWAY = "AWAY"
 
 
 class MatchStatus(StrEnum):

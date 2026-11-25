@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from spyke.config import settings
 from spyke.domain.entities import Entity, Season
-from spyke.infrastructure.database.models import SourceDocumentModel
+from spyke.infrastructure.database.models.models import SourceDocumentModel
 from spyke.infrastructure.ffvb.client import FfvbClient
 from spyke.infrastructure.ffvb.export import ExportMatchRecord, FfvbCalendarExportParser
 from spyke.infrastructure.storage.service import SourceArchiveService

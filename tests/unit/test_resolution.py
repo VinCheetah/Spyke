@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from spyke.application.resolution import ClubResolver
 from spyke.domain.enums import Echelon, ResolutionStatus
 from spyke.infrastructure.database.base import Base
-from spyke.infrastructure.database.models import (
+from spyke.infrastructure.database.models.models import (
     ClubModel,
     EntityResolutionModel,
     ExternalIdentifierModel,

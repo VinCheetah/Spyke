@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from spyke.domain.enums import Category, Division, Echelon, Gender, MatchStatus
 from spyke.infrastructure.database.base import Base
-from spyke.infrastructure.database.models import (
+from spyke.infrastructure.database.models.models import (
     ClubModel,
     CompetitionModel,
     LeagueModel,

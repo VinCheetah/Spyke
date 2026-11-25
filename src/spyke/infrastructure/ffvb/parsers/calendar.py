@@ -208,7 +208,7 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
                     )
 
             # Entité source réelle de la ligne si renseignée (ex: AALNV dans export ABCCS)
-            entity = self._clean_str(row[COL_ENTITE]) if len(row) > COL_ENTITE else None
+            entity = self._clean_str(row[COL_ENTITE]) if len(row) > COL_ENTITE else entity_code
             if entity and entity != entity_code:
                 logger.warning(
                     "Ligne %d pour %s (saison %s) a une entité source différente: %s",
@@ -221,6 +221,7 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
             match_info = MatchRecord(
                 code=code_match,
                 entity=entity,
+                season=season,
                 a_team=equipe_a_nom,
                 b_team=equipe_b_nom,
                 a_club_code=club_a_code,

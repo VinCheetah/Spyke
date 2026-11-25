@@ -133,6 +133,16 @@ class FfvbClient:
         }
         return self.http.post(self.endpoints.clubs_adressier, params=params)
 
+    @archive(category=RawDataCategory.FDME)
+    def fetch_fdme(self, entity_code: str, season: Season, match_code: str, competition: str) -> HttpDocument:
+        """Fetch the FFVB FDME for one match."""
+        params = {
+            "saison": season.code,
+            "codent": entity_code,
+            "codmatch": match_code,
+        }
+        return self.http.fetch(self.endpoints.fdme, params=params)
+
     def match_sheet_url(self, entity_code: str, season: Season, match_code: str) -> str:
         """Build the canonical FFVB FDME URL for a discovered match."""
         query = urlencode({"saison": season.code, "codent": entity_code, "codmatch": match_code})

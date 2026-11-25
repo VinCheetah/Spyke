@@ -37,7 +37,7 @@ class HttpDocument:
     @classmethod
     def build_storage_key(cls, category: RawDataCategory, params: ParameterMapping) -> str:
         category_paths: dict[RawDataCategory, tuple[str, list[str]]] = {
-            RawDataCategory.FDME: ("fdme", ["season", "entity", "competition", "code"]),
+            RawDataCategory.FDME: ("fdme", ["season", "entity_code", "competition", "match_code"]),
             RawDataCategory.CALENDAR: ("calendar", ["season", "entity_code"]),
             RawDataCategory.CLUBS: ("clubs", ["id_club"]),
             RawDataCategory.ENTITIES: ("entities/detection", []),

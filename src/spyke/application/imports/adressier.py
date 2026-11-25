@@ -2,7 +2,7 @@ import logging
 
 from spyke.application.imports.base import BaseImporter
 from spyke.domain.entities.organisation import Season
-from spyke.infrastructure.database.models import TeamModel
+from spyke.infrastructure.database.models.models import TeamModel
 from spyke.infrastructure.ffvb.dto import CompetitionRecord, EntityRecord, TeamRecord
 from spyke.infrastructure.ffvb.parsers.adressier import AdressierParser
 

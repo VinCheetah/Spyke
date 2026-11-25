@@ -5,7 +5,7 @@ from sqlalchemy import select
 from spyke.application.imports.base import BaseImporter, ImportSummary
 from spyke.domain.enums import Echelon
 from spyke.domain.rules.categorisation import get_echelon_from_code_ffvb
-from spyke.infrastructure.database.models import EntityModel
+from spyke.infrastructure.database.models.models import EntityModel
 from spyke.infrastructure.ffvb.client import FfvbClient
 from spyke.infrastructure.ffvb.dto import EntityRecord
 from spyke.infrastructure.ffvb.parsers.entities import (

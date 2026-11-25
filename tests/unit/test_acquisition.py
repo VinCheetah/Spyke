@@ -6,7 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from spyke.infrastructure.database.base import Base
-from spyke.infrastructure.database.models import SourceDocumentModel
+from spyke.infrastructure.database.models.models import SourceDocumentModel
 from spyke.infrastructure.sources.http import SourceHttpClient, SourceHttpError
 from spyke.infrastructure.storage.archive import RawArchive
 from spyke.infrastructure.storage.service import SourceArchiveService

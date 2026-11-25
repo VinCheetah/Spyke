@@ -14,7 +14,7 @@ class FfvbEndpoints:
     competitions: str = "/resu/vbspo_home.php"
     calendar: str = "/calendar"
     calendar_export: str = "/resu/vbspo_calendrier_export.php"
-    match_sheet: str = "/ffvolley_fdme.php"
+    fdme: str = "/resu/ffvolley_fdme.php"
 
     entities_directory_params: dict[str, str] = field(
         default_factory=lambda: {

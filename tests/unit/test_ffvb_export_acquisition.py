@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from spyke.application.imports.export import FfvbExportAcquisition
 from spyke.infrastructure.database.base import Base
-from spyke.infrastructure.database.models import SourceDocumentModel
+from spyke.infrastructure.database.models.models import SourceDocumentModel
 from spyke.infrastructure.ffvb.client import FfvbClient
 from spyke.infrastructure.sources.http import SourceHttpClient
 

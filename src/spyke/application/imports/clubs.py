@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import select
 
 from spyke.application.imports.base import BaseImporter, ImportSummary
-from spyke.infrastructure.database.models import ClubModel, EntityModel
+from spyke.infrastructure.database.models.models import ClubModel, EntityModel
 from spyke.infrastructure.ffvb.client import FfvbClient
 from spyke.infrastructure.ffvb.dto import ClubRecord, EntityRecord
 from spyke.infrastructure.ffvb.parsers.clubs import ClubParser

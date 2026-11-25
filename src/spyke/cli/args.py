@@ -80,7 +80,7 @@ AllEntitiesParam = Annotated[
     bool,
     typer.Option(
         "--all-entities",
-        "-all",
+        "--all",
         help="Importer toutes les entités disponibles.",
         is_flag=True,
     ),
