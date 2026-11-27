@@ -272,18 +272,6 @@ class EntityResolutionModel(Base):
     reason: Mapped[str | None] = mapped_column(String(255))
 
 
-class SourceDocumentModel(Base):
-    __tablename__ = "source_document"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    source_system: Mapped[str] = mapped_column(String(64), nullable=False)
-    url: Mapped[str] = mapped_column(Text, nullable=False)
-    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
-    content_type: Mapped[str | None] = mapped_column(String(128))
-    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-
-
 class ImportRunModel(Base):
     __tablename__ = "import_run"
 
@@ -316,7 +304,7 @@ class ImportErrorModel(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     import_run_id: Mapped[int] = mapped_column(ForeignKey("import_run.id", ondelete="CASCADE"))
-    source_document_id: Mapped[int | None] = mapped_column(ForeignKey("source_document.id"))
+    archive_key: Mapped[str | None] = mapped_column(String(500))
     entity_type: Mapped[str | None] = mapped_column(String(64))
     external_id: Mapped[str | None] = mapped_column(String(255))
     message: Mapped[str] = mapped_column(Text, nullable=False)

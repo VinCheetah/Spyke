@@ -1,45 +1,161 @@
+from __future__ import annotations
+
 import logging
+from collections.abc import Callable
 
 from sqlalchemy import select
 
-from spyke.application.imports.base import BaseImporter, ImportSummary
-from spyke.domain.enums import Echelon
+from spyke.application.imports.base import BaseImporter, ImportSummary, run_async
+from spyke.domain.enums import Echelon, RawDataCategory
 from spyke.domain.rules.categorisation import get_echelon_from_code_ffvb
 from spyke.infrastructure.database.models.models import EntityModel
-from spyke.infrastructure.ffvb.client import FfvbClient
+from spyke.infrastructure.ffvb.bulk_documents import (
+    BulkDocumentDownloader,
+    DocumentBatchSummary,
+    DocumentDownloadResult,
+    DocumentDownloadStatus,
+    DocumentTask,
+    validate_non_empty_html,
+)
 from spyke.infrastructure.ffvb.dto import EntityRecord
 from spyke.infrastructure.ffvb.parsers.entities import (
     EntityDirectoryCodeParser,
     EntityDirectoryParser,
     EntityParser,
 )
-from spyke.infrastructure.sources.http import HttpDocument
+from spyke.infrastructure.sources.concurrency import ConcurrencyMode, ConcurrencySnapshot
 
 logger = logging.getLogger(__name__)
 
 
 class EntitiesImporter(BaseImporter[EntityRecord, EntityModel]):
+    last_summary: DocumentBatchSummary | None = None
+
     def enrich_entities_codes(self, entities: list[EntityRecord]) -> None:
         """Enrich a list of entities with additional details from the FFVB directory."""
         parser = EntityDirectoryCodeParser()
         document = self.client.fetch_entities_directory()
         parser.enrich(entities, document)
 
-    def enrich_entities(self, entities: list[EntityRecord]) -> None:
-        """Enrich a list of entities with additional details from the FFVB directory."""
-        parser = EntityDirectoryParser()
+    async def enrich_entities_async(
+        self,
+        entities: list[EntityRecord],
+        *,
+        engine_name: str | None = None,
+        concurrency_mode: ConcurrencyMode | str | None = None,
+        concurrency: int | None = None,
+        force: bool = False,
+        on_progress: Callable[[DocumentDownloadResult], None] | None = None,
+        on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
+        downloader: BulkDocumentDownloader | None = None,
+    ) -> DocumentBatchSummary | None:
+        """Concurrently fetch and enrich entity directory pages."""
+        tasks: list[DocumentTask] = []
+        entities_by_key: dict[str, EntityRecord] = {}
+
         for entity in entities:
-            if entity.entity_type in (Echelon.REGIONAL, Echelon.DEPARTEMENTAL):
-                if entity.num_ffvb is None:
-                    logger.warning(
-                        f"Entity {entity.name} ({entity.code_ffvb}) does not have a num_ffvb for enrichment."
-                    )
-                    continue
-                document: HttpDocument = self.client.fetch_entity_directory(
-                    entity_code=entity.num_ffvb, entity_type=entity.entity_type
+            if entity.entity_type not in (Echelon.REGIONAL, Echelon.DEPARTEMENTAL):
+                continue
+            if entity.num_ffvb is None:
+                logger.warning(
+                    "Entity %s (%s) does not have a num_ffvb for enrichment.",
+                    entity.name,
+                    entity.code_ffvb,
                 )
-                logger.debug(f"Enriching entity {entity.name} ({entity.code_ffvb}).")
-                parser.enrich_record(entity, document)
+                continue
+
+            form_data = self.client.endpoints.entities_directory_params.copy()
+            if entity.entity_type == Echelon.DEPARTEMENTAL:
+                form_data["ws_new_comit"] = entity.num_ffvb
+            else:
+                form_data["ws_new_ligue"] = entity.num_ffvb
+
+            archive_params = {"entity_type": entity.entity_type, "entity_code": entity.num_ffvb}
+            key_id = f"{entity.entity_type.value}:{entity.num_ffvb}"
+            entities_by_key[key_id] = entity
+            tasks.append(
+                DocumentTask(
+                    key_id=key_id,
+                    category=RawDataCategory.ENTITY,
+                    archive_params=archive_params,
+                    endpoint=self.client.endpoints.clubs,
+                    method="POST",
+                    form_data=form_data,
+                    fallback_content_type="text/html",
+                    metadata=entity,
+                )
+            )
+
+        if not tasks:
+            self.last_summary = None
+            return None
+
+        active_downloader = downloader or self.client.create_document_downloader(
+            engine_name=engine_name,
+            concurrency_mode=concurrency_mode,
+            max_concurrency=concurrency,
+            force=force,
+        )
+        parser = EntityDirectoryParser()
+
+        def handle_document(res: DocumentDownloadResult) -> None:
+            if res.document is not None and res.status in (
+                DocumentDownloadStatus.CACHED,
+                DocumentDownloadStatus.SKIPPED_IMMUTABLE,
+                DocumentDownloadStatus.UNCHANGED,
+                DocumentDownloadStatus.UPDATED,
+            ):
+                entity_obj: EntityRecord = res.task.metadata
+                logger.debug("Enriching entity %s (%s).", entity_obj.name, entity_obj.code_ffvb)
+                try:
+                    parser.enrich_record(entity_obj, res.document)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to parse directory for entity %s (%s): %s",
+                        entity_obj.name,
+                        entity_obj.code_ffvb,
+                        exc,
+                    )
+            elif res.error_message:
+                logger.warning("Failed to fetch directory for %s: %s", res.task.key_id, res.error_message)
+            if on_progress is not None:
+                on_progress(res)
+
+        summary = await active_downloader.download(
+            tasks,
+            validator=validate_non_empty_html,
+            on_document=handle_document,
+            on_telemetry=on_telemetry,
+            retain_documents=False,
+        )
+        self.last_summary = summary
+        return summary
+
+    def enrich_entities(
+        self,
+        entities: list[EntityRecord],
+        *,
+        engine_name: str | None = None,
+        concurrency_mode: ConcurrencyMode | str | None = None,
+        concurrency: int | None = None,
+        force: bool = False,
+        on_progress: Callable[[DocumentDownloadResult], None] | None = None,
+        on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
+        downloader: BulkDocumentDownloader | None = None,
+    ) -> None:
+        """Enrich a list of entities with additional details from the FFVB directory."""
+        run_async(
+            self.enrich_entities_async(
+                entities,
+                engine_name=engine_name,
+                concurrency_mode=concurrency_mode,
+                concurrency=concurrency,
+                force=force,
+                on_progress=on_progress,
+                on_telemetry=on_telemetry,
+                downloader=downloader,
+            )
+        )
 
     def get_filtered_entities(
         self,

@@ -1,10 +1,24 @@
-import logging
+from __future__ import annotations
 
-from spyke.application.imports.base import BaseImporter, ImportSummary
+import logging
+from collections.abc import Callable
+
+from spyke.application.imports.base import BaseImporter, ImportSummary, run_async
 from spyke.domain.entities.organisation import Season
+from spyke.domain.enums import RawDataCategory
 from spyke.infrastructure.database.models.models import CompetitionModel
+from spyke.infrastructure.ffvb.bulk_calendar import get_current_season_code
+from spyke.infrastructure.ffvb.bulk_documents import (
+    BulkDocumentDownloader,
+    DocumentBatchSummary,
+    DocumentDownloadResult,
+    DocumentDownloadStatus,
+    DocumentTask,
+    validate_non_empty_html,
+)
 from spyke.infrastructure.ffvb.dto import CompetitionRecord, EntityRecord
 from spyke.infrastructure.ffvb.parsers.competitions import CompetitionParser
+from spyke.infrastructure.sources.concurrency import ConcurrencyMode, ConcurrencySnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -12,16 +26,113 @@ logger = logging.getLogger(__name__)
 class CompetitionImporter(
     BaseImporter[CompetitionRecord, CompetitionModel],
 ):
-    def get_competitions(self, entities: list[EntityRecord], seasons: list[Season]) -> list[CompetitionRecord]:
-        """Get competitions from the FFVB website."""
-        competition_parser = CompetitionParser()
-        competitions: list[CompetitionRecord] = []
+    last_summary: DocumentBatchSummary | None = None
+
+    async def get_competitions_async(
+        self,
+        entities: list[EntityRecord],
+        seasons: list[Season],
+        *,
+        engine_name: str | None = None,
+        concurrency_mode: ConcurrencyMode | str | None = None,
+        concurrency: int | None = None,
+        force: bool = False,
+        on_progress: Callable[[DocumentDownloadResult], None] | None = None,
+        on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
+        downloader: BulkDocumentDownloader | None = None,
+    ) -> list[CompetitionRecord]:
+        """Fetch and parse FFVB competitions concurrently across entities and seasons."""
+        if not entities or not seasons:
+            self.last_summary = None
+            return []
+
+        current_season = get_current_season_code()
+        tasks: list[DocumentTask] = []
         for season in seasons:
+            is_immutable = season.code != current_season
             for entity in entities:
-                document = self.client.fetch_competitions(entity_code=entity.code_ffvb, season=season)
-                c = competition_parser.parse(document, entity.code_ffvb, season)
-                competitions.extend(c)
+                tasks.append(
+                    DocumentTask(
+                        key_id=f"{season.code}:{entity.code_ffvb}",
+                        category=RawDataCategory.COMPETITIONS,
+                        archive_params={"season": season.code, "entity_code": entity.code_ffvb},
+                        endpoint=self.client.endpoints.competitions,
+                        method="GET",
+                        query_params={"saison": season.code, "codent": entity.code_ffvb},
+                        is_immutable=is_immutable,
+                        fallback_content_type="text/html",
+                        metadata=(entity.code_ffvb, season),
+                    )
+                )
+
+        active_downloader = downloader or self.client.create_document_downloader(
+            engine_name=engine_name,
+            concurrency_mode=concurrency_mode,
+            max_concurrency=concurrency,
+            force=force,
+        )
+        parser = CompetitionParser()
+        competitions: list[CompetitionRecord] = []
+
+        def handle_document(res: DocumentDownloadResult) -> None:
+            if res.document is not None and res.status in (
+                DocumentDownloadStatus.CACHED,
+                DocumentDownloadStatus.SKIPPED_IMMUTABLE,
+                DocumentDownloadStatus.UNCHANGED,
+                DocumentDownloadStatus.UPDATED,
+            ):
+                entity_code, season_obj = res.task.metadata
+                try:
+                    competitions.extend(parser.parse(res.document, entity_code, season_obj))
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to parse competitions for %s (%s): %s",
+                        entity_code,
+                        season_obj.code,
+                        exc,
+                    )
+            elif res.error_message:
+                logger.warning("Failed to fetch competitions %s: %s", res.task.key_id, res.error_message)
+            if on_progress is not None:
+                on_progress(res)
+
+        summary = await active_downloader.download(
+            tasks,
+            validator=validate_non_empty_html,
+            on_document=handle_document,
+            on_telemetry=on_telemetry,
+            retain_documents=False,
+        )
+        self.last_summary = summary
         return competitions
+
+    def get_competitions(
+        self,
+        entities: list[EntityRecord],
+        seasons: list[Season],
+        *,
+        engine_name: str | None = None,
+        concurrency_mode: ConcurrencyMode | str | None = None,
+        concurrency: int | None = None,
+        force: bool = False,
+        on_progress: Callable[[DocumentDownloadResult], None] | None = None,
+        on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
+        downloader: BulkDocumentDownloader | None = None,
+    ) -> list[CompetitionRecord]:
+        """Synchronous wrapper around ``get_competitions_async``."""
+        return run_async(
+            self.get_competitions_async(
+                entities,
+                seasons,
+                engine_name=engine_name,
+                concurrency_mode=concurrency_mode,
+                concurrency=concurrency,
+                force=force,
+                on_progress=on_progress,
+                on_telemetry=on_telemetry,
+                downloader=downloader,
+            )
+        )
 
     def import_records(self, records: list[CompetitionRecord]) -> ImportSummary:
         created = updated = 0

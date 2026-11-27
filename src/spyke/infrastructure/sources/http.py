@@ -1,7 +1,6 @@
 import logging
-import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Self
 
@@ -10,7 +9,6 @@ from bs4 import BeautifulSoup
 from charset_normalizer import from_bytes
 
 from spyke.domain.entities import Entity, Season
-from spyke.domain.enums import RawDataCategory
 
 logger = logging.getLogger(__name__)
 
@@ -33,52 +31,6 @@ class HttpDocument:
     etag: str | None
     params: dict[str, str | list[str]] = field(default_factory=lambda: dict[str, str | list[str]]())
     last_modified: str | None = None
-
-    @classmethod
-    def build_storage_key(cls, category: RawDataCategory, params: ParameterMapping) -> str:
-        category_paths: dict[RawDataCategory, tuple[str, list[str]]] = {
-            RawDataCategory.FDME: ("fdme", ["season", "entity_code", "competition", "match_code"]),
-            RawDataCategory.CALENDAR: ("calendar", ["season", "entity_code"]),
-            RawDataCategory.CLUBS: ("clubs", ["id_club"]),
-            RawDataCategory.ENTITIES: ("entities/detection", []),
-            RawDataCategory.ENTITIES_CODE: ("entities/code", []),
-            RawDataCategory.ENTITY: ("entities", ["entity_type", "entity_code"]),
-            RawDataCategory.COMPETITIONS: ("competitions", ["season", "entity_code"]),
-            RawDataCategory.ADDRESSIER: ("adressier", ["season", "entity_code"]),
-        }
-        try:
-            base, components = category_paths[category]
-        except KeyError as error:
-            raise ValueError(f"Unsupported category: {category}") from error
-
-        return f"{base}/" + "/".join(cls._safe_component(str(value)) for value in cls._get_params(components, params))
-
-    def storage_key(self, category: RawDataCategory, params: dict[str, Any] | None = None) -> str:
-        """Return a unique storage key for this document based on its category and parameters."""
-        return self.build_storage_key(category, params or {})
-
-    @classmethod
-    def _get_params(cls, names: Sequence[str], params: ParameterMapping) -> list[ParameterValue]:
-        if missing := [name for name in names if name not in params]:
-            raise ValueError(f"Missing required parameters: {missing}")
-        return [params[name] for name in names]
-
-    def get_params(self, names: Sequence[str]) -> list[ParameterValue]:
-        return self._get_params(names, self.params)
-
-    @staticmethod
-    def _safe_component(value: str) -> str:
-        normalized = re.sub(r"[^A-Za-z0-9._-]+", "-", value.strip())
-        if not normalized or normalized in {".", ".."}:
-            raise ValueError("archive path components must contain a visible name")
-        return normalized.strip(".-") or "unnamed"
-
-    @staticmethod
-    def _safe_suffix(suffix: str) -> str:
-        normalized = suffix.lstrip(".").lower()
-        if not re.fullmatch(r"[a-z0-9]+", normalized):
-            raise ValueError("archive suffix must contain only letters and digits")
-        return normalized
 
 
 class SourceHttpClient:
@@ -218,7 +170,7 @@ class SourceHttpClient:
             time.sleep(delay)
 
     @staticmethod
-    def _document(response: httpx.Response, params: dict[str, str]) -> HttpDocument:
+    def _document(response: httpx.Response, params: dict[str, str | list[str]]) -> HttpDocument:
         detection = from_bytes(response.content).best()
         if detection is not None:
             response.encoding = detection.encoding

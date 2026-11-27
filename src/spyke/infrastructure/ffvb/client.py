@@ -12,6 +12,7 @@ from spyke.config import settings
 from spyke.domain.entities import Season
 from spyke.domain.enums import ArchiveMode, Echelon, RawDataCategory
 from spyke.infrastructure.ffvb.bulk_calendar import BulkCalendarDownloader, CalendarDownloadConfig
+from spyke.infrastructure.ffvb.bulk_documents import BulkDocumentDownloader, DocumentBatchConfig
 from spyke.infrastructure.ffvb.bulk_fdme import BulkFdmeDownloader, FdmeDownloadConfig
 from spyke.infrastructure.ffvb.endpoints import FfvbEndpoints
 from spyke.infrastructure.sources.concurrency import ConcurrencyMode
@@ -72,6 +73,7 @@ class FfvbClient:
     ) -> None:
         self.http = http or SourceHttpClient(settings.ffvb_base_url, timeout=float(settings.ffvb_timeout))
         self.endpoints = endpoints or FfvbEndpoints()
+        self._owns_archive = archive is None
         self.archive = archive or ArchiveService()
         self.archive_mode: ArchiveMode = archive_mode
 
@@ -87,9 +89,10 @@ class FfvbClient:
         self.close()
 
     def close(self) -> None:
-        """Close the HTTP client and SQLite archive index."""
+        """Close the HTTP client and owned archive resources."""
         self.http.close()
-        self.archive.close()
+        if self._owns_archive:
+            self.archive.close()
 
     @archive(category=RawDataCategory.ENTITIES)
     def fetch_entities(self) -> HttpDocument:
@@ -232,6 +235,35 @@ class FfvbClient:
             force=force,
         )
         return BulkFdmeDownloader(config=config, archive=self.archive)
+
+    def create_document_downloader(
+        self,
+        *,
+        engine_name: str | None = None,
+        concurrency_mode: ConcurrencyMode | str | None = None,
+        max_concurrency: int | None = None,
+        min_concurrency: int | None = None,
+        timeout: float | None = None,
+        retries: int | None = None,
+        force: bool = False,
+    ) -> BulkDocumentDownloader:
+        """Create a configured ``BulkDocumentDownloader`` for referential GET/POST batches."""
+        config = DocumentBatchConfig(
+            base_url=self.http.base_url,
+            archive_mode=self.archive_mode,
+            engine_name=engine_name or settings.ffvb_http_engine,
+            concurrency_mode=concurrency_mode or settings.ffvb_concurrency_mode,
+            max_concurrency=(
+                max_concurrency if max_concurrency is not None else settings.ffvb_referential_concurrency
+            ),
+            min_concurrency=(
+                min_concurrency if min_concurrency is not None else settings.ffvb_referential_min_concurrency
+            ),
+            timeout=timeout if timeout is not None else float(settings.ffvb_timeout),
+            retries=retries if retries is not None else settings.ffvb_retries,
+            force=force,
+        )
+        return BulkDocumentDownloader(config=config, archive=self.archive)
 
 
 def decode_json(document: HttpDocument) -> Any:

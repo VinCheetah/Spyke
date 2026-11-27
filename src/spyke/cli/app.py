@@ -1,23 +1,4 @@
-"""
-Interface CLI principale pour PyVolley.
-
-Point d'entrée modulaire orchestrant les commandes principales et les sous-applications :
-- ``import``        : importer des données FFVB (scrape → download → parse)
-- ``status``        : tableau de bord du pipeline d'import
-- ``parse``         : analyser un PDF de feuille de match
-- ``serve``         : lancer le serveur web
-- ``simulate``      : visualiser un match en HTML interactif
-- ``cleanup``       : nettoyer les PDFs locaux
-
-Sous-applications :
-- ``compute``       : calculs statistiques (all, players, rollups, palmares)
-- ``audit``         : audits de qualité (vraisemblance, rôles, niveaux de compétition)
-- ``db``            : gestion, initialisation et migrations de la base de données
-- ``dev``           : outils développeur (benchmarks parsers, layout-editor)
-- ``list``          : consultation FFVB en direct (entités, poules, matchs)
-- ``roles``         : inférence et diffusion réseau des rôles joueurs
-- ``sync``          : synchronisation des données externes (logos, géocodage)
-"""
+"""Interface CLI principale pour Spyke."""
 
 from __future__ import annotations
 
@@ -28,6 +9,9 @@ from time import strftime
 import typer
 from rich.console import Console
 
+from spyke.cli.commands.archive_cmd import archive_app
+from spyke.cli.commands.debug_cmd import debug
+from spyke.cli.commands.import_cmd import import_data
 from spyke.cli.logging_config import configure_logging
 from spyke.config import settings
 
@@ -41,7 +25,6 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-# Application Typer racine
 app = typer.Typer(
     name="spyke",
     help="Spyke — Outils pour les données volleyball FFVB",
@@ -51,27 +34,27 @@ app = typer.Typer(
 console = Console()
 
 
-from spyke.cli.commands.debug_cmd import debug
-from spyke.cli.commands.import_cmd import import_data
-
-configure_logging(
-    level=logging.CRITICAL,
-    log_file=settings.base_dir / f"logs/spyke_{strftime('%Y%m%d_%H%M%S')}.log",
-)
-# ── Commandes racines principales ──────────────────────────────────────────
-app.command("import")(import_data)
-app.command("debug")(debug)
-app.command("prout")(lambda: console.print("[bold red]Prout![/bold red]"))
-
-
-def main():
-    """Point d'entrée principal du CLI."""
-
+@app.callback()
+def _configure_cli_logging() -> None:
+    """Configure la journalisation lors de l'exécution CLI."""
     configure_logging(
-        level=logging.DEBUG,
-        log_file=settings.base_dir / f"logs/spyke_{strftime('%Y%m%d_%H%M%S')}.log",
+        level=logging.CRITICAL,
+        log_file=settings.logs_dir / f"spyke_{strftime('%Y%m%d_%H%M%S')}.log",
     )
 
+
+# ── Commandes et sous-applications ─────────────────────────────────────────
+app.command("import")(import_data)
+app.command("debug")(debug)
+app.add_typer(archive_app, name="archive")
+
+
+def main() -> None:
+    """Point d'entrée principal du CLI."""
+    configure_logging(
+        level=logging.DEBUG,
+        log_file=settings.logs_dir / f"spyke_{strftime('%Y%m%d_%H%M%S')}.log",
+    )
     logger = logging.getLogger(__name__)
     logger.info("Spyke starting")
     app()

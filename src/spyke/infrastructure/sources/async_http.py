@@ -87,10 +87,23 @@ class AsyncHttpEngine(abc.ABC):
         self,
         path: str,
         *,
+        method: str = "GET",
+        params: ParameterMapping | None = None,
+        data: ParameterMapping | None = None,
+        timeout: float | None = None,
+    ) -> FetchResult:
+        """Fetch raw bytes from ``path`` via GET or POST and measure phase timings."""
+
+    async def post(
+        self,
+        path: str,
+        *,
+        data: ParameterMapping | None = None,
         params: ParameterMapping | None = None,
         timeout: float | None = None,
     ) -> FetchResult:
-        """Fetch raw bytes from ``path`` and measure phase timings."""
+        """Send an HTTP form-encoded POST request to ``path``."""
+        return await self.fetch(path, method="POST", params=params, data=data, timeout=timeout)
 
 
 class PycurlAsyncEngine(AsyncHttpEngine):
@@ -161,7 +174,13 @@ class PycurlAsyncEngine(AsyncHttpEngine):
                 self._handles.append(handle)
         return handle
 
-    def _sync_fetch(self, url: str, effective_timeout: float) -> FetchResult:
+    def _sync_fetch(
+        self,
+        url: str,
+        method: str,
+        encoded_body: str | None,
+        effective_timeout: float,
+    ) -> FetchResult:
         handle = self._get_thread_handle()
         buffer = bytearray()
         exceeded_limit = False
@@ -180,6 +199,11 @@ class PycurlAsyncEngine(AsyncHttpEngine):
 
         try:
             handle.setopt(pycurl.URL, url)
+            if method == "POST":
+                handle.setopt(pycurl.POST, 1)
+                handle.setopt(pycurl.POSTFIELDS, encoded_body or "")
+            else:
+                handle.setopt(pycurl.HTTPGET, 1)
             handle.setopt(pycurl.TIMEOUT, timeout_int)
             handle.setopt(pycurl.CONNECTTIMEOUT, connect_timeout_int)
             handle.setopt(pycurl.WRITEFUNCTION, write_chunk)
@@ -239,17 +263,35 @@ class PycurlAsyncEngine(AsyncHttpEngine):
         self,
         path: str,
         *,
+        method: str = "GET",
         params: ParameterMapping | None = None,
+        data: ParameterMapping | None = None,
         timeout: float | None = None,
     ) -> FetchResult:
         if self._executor is None or self._share is None:
             await self.initialize()
         assert self._executor is not None
 
+        normalized_method = method.upper()
+        if normalized_method not in {"GET", "POST"}:
+            raise ValueError(f"Unsupported HTTP method: {method!r}")
+
         full_url = self.build_url(path, params)
+        encoded_body: str | None = None
+        if normalized_method == "POST":
+            str_data = url_params_to_str(data)
+            encoded_body = urlencode(str_data, doseq=True) if str_data else ""
+
         effective_timeout = timeout if timeout is not None else self.timeout
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, self._sync_fetch, full_url, effective_timeout)
+        return await loop.run_in_executor(
+            self._executor,
+            self._sync_fetch,
+            full_url,
+            normalized_method,
+            encoded_body,
+            effective_timeout,
+        )
 
 
 class HttpxAsyncEngine(AsyncHttpEngine):
@@ -299,14 +341,21 @@ class HttpxAsyncEngine(AsyncHttpEngine):
         self,
         path: str,
         *,
+        method: str = "GET",
         params: ParameterMapping | None = None,
+        data: ParameterMapping | None = None,
         timeout: float | None = None,
     ) -> FetchResult:
         if self._client is None or self._client.is_closed:
             await self.initialize()
         assert self._client is not None
 
+        normalized_method = method.upper()
+        if normalized_method not in {"GET", "POST"}:
+            raise ValueError(f"Unsupported HTTP method: {method!r}")
+
         full_url = self.build_url(path, params)
+        request_data = url_params_to_str(data) if normalized_method == "POST" else None
         effective_timeout = timeout if timeout is not None else self.timeout
         timings = TimingBreakdown()
         t_start = time.perf_counter()
@@ -314,8 +363,9 @@ class HttpxAsyncEngine(AsyncHttpEngine):
 
         try:
             async with self._client.stream(
-                "GET",
+                normalized_method,
                 full_url,
+                data=request_data,
                 timeout=httpx.Timeout(timeout=effective_timeout, connect=min(15.0, effective_timeout)),
             ) as response:
                 status_code = response.status_code

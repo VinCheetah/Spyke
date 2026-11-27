@@ -35,6 +35,7 @@ from spyke.infrastructure.sources.concurrency import (
     TimingBreakdown,
 )
 from spyke.infrastructure.sources.http import HttpDocument
+from spyke.infrastructure.storage.models import ArchiveStatus
 from spyke.infrastructure.storage.service import ArchiveService
 
 logger = logging.getLogger(__name__)
@@ -225,9 +226,10 @@ class BulkFdmeDownloader:
                     self.archive.record_status(
                         category=RawDataCategory.FDME,
                         params=archive_params,
-                        status=FdmeDownloadStatus.NOT_FOUND.value,
+                        status=ArchiveStatus.NOT_FOUND,
                         url=fetch_result.url,
-                        status_code=404,
+                        http_status=404,
+                        detail="HTTP 404",
                     )
                 timings.total = time.perf_counter() - t_overall_start
                 return FdmeDownloadResult(
@@ -294,9 +296,10 @@ class BulkFdmeDownloader:
                     self.archive.record_status(
                         category=RawDataCategory.FDME,
                         params=archive_params,
-                        status=FdmeDownloadStatus.INVALID.value,
+                        status=ArchiveStatus.INVALID,
                         url=fetch_result.url,
-                        status_code=http_status,
+                        http_status=http_status,
+                        detail="Missing %PDF- magic bytes",
                     )
                 timings.total = time.perf_counter() - t_overall_start
                 return FdmeDownloadResult(
@@ -319,9 +322,10 @@ class BulkFdmeDownloader:
                     self.archive.record_status(
                         category=RawDataCategory.FDME,
                         params=archive_params,
-                        status=FdmeDownloadStatus.INVALID.value,
+                        status=ArchiveStatus.INVALID,
                         url=fetch_result.url,
-                        status_code=http_status,
+                        http_status=http_status,
+                        detail=last_error,
                     )
                 timings.total = time.perf_counter() - t_overall_start
                 return FdmeDownloadResult(
@@ -340,9 +344,10 @@ class BulkFdmeDownloader:
                     self.archive.record_status(
                         category=RawDataCategory.FDME,
                         params=archive_params,
-                        status=FdmeDownloadStatus.BLANK_TEMPLATE.value,
+                        status=ArchiveStatus.BLANK_TEMPLATE,
                         url=fetch_result.url,
-                        status_code=http_status,
+                        http_status=http_status,
+                        detail="Unpopulated blank template",
                     )
                 timings.total = time.perf_counter() - t_overall_start
                 return FdmeDownloadResult(
@@ -371,7 +376,6 @@ class BulkFdmeDownloader:
                     document=document,
                     category=RawDataCategory.FDME,
                     params=archive_params,
-                    write_sidecar=False,
                     fsync=False,
                 )
             timings.disk = time.perf_counter() - t_disk_start
@@ -394,8 +398,9 @@ class BulkFdmeDownloader:
             self.archive.record_status(
                 category=RawDataCategory.FDME,
                 params=archive_params,
-                status=FdmeDownloadStatus.ERROR.value,
-                status_code=last_http_status,
+                status=ArchiveStatus.ERROR,
+                http_status=last_http_status,
+                detail=last_error,
             )
         return FdmeDownloadResult(
             task=task,
@@ -443,11 +448,16 @@ class BulkFdmeDownloader:
             archive_params = task.archive_params
             storage_key = self.archive.build_key(RawDataCategory.FDME, archive_params)
             if mode == ArchiveMode.OFFLINE:
-                if self.archive.is_archived(category=RawDataCategory.FDME, params=archive_params, verify_pdf=True):
+                if self.archive.is_archived(
+                    category=RawDataCategory.FDME,
+                    params=archive_params,
+                    verify_disk=True,
+                    verify_pdf=True,
+                ):
                     res = FdmeDownloadResult(
                         task=task,
                         status=FdmeDownloadStatus.ALREADY_PRESENT,
-                        size=self.archive.index.get_archived_size(storage_key) or 0,
+                        size=self.archive.get_archived_size_by_key(storage_key) or 0,
                         storage_key=storage_key,
                     )
                 else:
@@ -468,13 +478,12 @@ class BulkFdmeDownloader:
                 and self.archive.is_archived(
                     category=RawDataCategory.FDME,
                     params=archive_params,
-                    verify_pdf=True,
                 )
             ):
                 res = FdmeDownloadResult(
                     task=task,
                     status=FdmeDownloadStatus.ALREADY_PRESENT,
-                    size=self.archive.index.get_archived_size(storage_key) or 0,
+                    size=self.archive.get_archived_size_by_key(storage_key) or 0,
                     storage_key=storage_key,
                 )
                 results.append(res)

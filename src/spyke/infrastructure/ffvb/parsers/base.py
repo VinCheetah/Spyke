@@ -1,6 +1,5 @@
 import re
 from abc import ABC
-from pathlib import Path
 from typing import Any, Generic, TypeVar
 
 from bs4 import BeautifulSoup, Tag
@@ -127,9 +126,6 @@ class HttpDocumentParser(BaseParser[T_RecordType]):
         Returns:
             BeautifulSoup: A BeautifulSoup object representing the parsed HTML.
         """
-        soup = BeautifulSoup(document.body, "lxml")
-        path = Path("/tmp/soup.html")
-        path.write_text(soup.prettify())
         return BeautifulSoup(document.body, "lxml")
 
     def find_heading(self, soup: BeautifulSoup | Tag, title: str) -> Tag:

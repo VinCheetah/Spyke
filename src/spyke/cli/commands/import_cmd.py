@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -22,8 +22,9 @@ from rich.progress import (
     TaskProgressColumn,
     TextColumn,
     TimeElapsedColumn,
+    TimeRemainingColumn,
 )
-from rich.table import Table
+from rich.table import Column, Table
 from rich.text import Text
 
 from spyke.application.imports.adressier import AdressierImporter
@@ -51,8 +52,13 @@ from spyke.cli.shared.arg_resolver import resolve_seasons
 from spyke.cli.shared.output_formatting import max_show
 from spyke.config import settings
 from spyke.domain.entities.organisation import Season
-from spyke.domain.enums import ArchiveMode
-from spyke.infrastructure.ffvb.bulk_calendar import CalendarDownloadResult
+from spyke.domain.enums import ArchiveMode, Echelon
+from spyke.infrastructure.ffvb.bulk_calendar import CalendarDownloadResult, CalendarDownloadStatus
+from spyke.infrastructure.ffvb.bulk_documents import (
+    DocumentBatchSummary,
+    DocumentDownloadResult,
+    DocumentDownloadStatus,
+)
 from spyke.infrastructure.ffvb.bulk_fdme import (
     FdmeBatchSummary,
     FdmeDownloadResult,
@@ -63,7 +69,6 @@ from spyke.infrastructure.ffvb.dto import (
     CompetitionRecord,
     EntityRecord,
     MatchRecord,
-    Record,
     TeamRecord,
 )
 from spyke.infrastructure.sources.concurrency import ConcurrencySnapshot
@@ -104,31 +109,163 @@ def format_rate(count: int, duration: float, unit: str) -> str:
 
 
 class _RateColumn(ProgressColumn):
-    """Affiche la cadence mesurée pour une tâche terminée ou en cours."""
+    """Affiche la cadence mesurée pour une tâche en cours ou terminée."""
 
     def render(self, task: Task) -> Text:
         if task.speed is None or task.speed <= 0:
-            return Text("—", style="dim cyan")
-        return Text(f"{task.speed:.1f}/s", style="cyan")
+            return Text("—", style="dim cyan", justify="right")
+        return Text(f"{task.speed:.1f}/s", style="cyan", justify="right")
 
 
 @contextmanager
 def make_progress(output: Console) -> Generator[Progress, None, None]:
-    """Construit la présentation commune aux étapes d'import."""
+    """Construit la présentation alignée et détaillée des étapes d'import."""
     progress = Progress(
         SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(bar_width=None),
+        TextColumn("{task.description}", table_column=Column(width=22, no_wrap=True)),
+        BarColumn(bar_width=24),
         MofNCompleteColumn(),
         TaskProgressColumn(),
         _RateColumn(),
         TimeElapsedColumn(),
+        TextColumn("[dim]<[/dim]"),
+        TimeRemainingColumn(),
+        TextColumn("{task.fields[detail]}"),
         console=output,
-        refresh_per_second=8,
+        refresh_per_second=10,
         transient=False,
     )
     with progress:
         yield progress
+
+
+@dataclass(slots=True)
+class LiveStageTracker:
+    """Agrège les compteurs temps réel d'une étape sans saturer le rafraîchissement console."""
+
+    progress: Progress
+    task_id: TaskID
+    total: int
+    unit_label: str = ""
+    completed: int = 0
+    cached: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    blank: int = 0
+    not_found: int = 0
+    errors: int = 0
+    last_item: str = ""
+    concurrency: int | None = None
+    p50_ms: float | None = None
+    rate_per_sec: float | None = None
+    _last_flush: float = field(default_factory=time.perf_counter)
+
+    def _format_detail(self) -> str:
+        parts: list[str] = []
+        if self.concurrency is not None:
+            parts.append(f"C={self.concurrency}")
+        if self.p50_ms is not None and self.p50_ms > 0:
+            parts.append(f"P50={self.p50_ms:.0f}ms")
+        if self.rate_per_sec is not None and self.rate_per_sec > 0:
+            parts.append(f"{self.rate_per_sec:.1f}/s")
+
+        counters: list[str] = []
+        if self.updated:
+            counters.append(f"[green]maj:{self.updated:,}[/green]")
+        if self.cached:
+            counters.append(f"[blue]cache:{self.cached:,}[/blue]")
+        if self.unchanged:
+            counters.append(f"[dim]inch:{self.unchanged:,}[/dim]")
+        if self.blank:
+            counters.append(f"[yellow]vierge:{self.blank:,}[/yellow]")
+        if self.not_found:
+            counters.append(f"[yellow]404:{self.not_found:,}[/yellow]")
+        if self.errors:
+            counters.append(f"[red]err:{self.errors:,}[/red]")
+
+        segments: list[str] = []
+        if parts:
+            segments.append(f"[dim]{' · '.join(parts)}[/dim]")
+        if counters:
+            segments.append(" ".join(counters))
+        elif self.last_item:
+            segments.append(f"[dim]{self.last_item}[/dim]")
+        return " · ".join(segments)
+
+    def _maybe_flush(self, *, force: bool = False) -> None:
+        now = time.perf_counter()
+        if not force and self.total > 50 and (now - self._last_flush) < 0.08:
+            return
+        self._last_flush = now
+        self.progress.update(
+            self.task_id,
+            completed=min(self.completed, self.total) if self.total > 0 else self.completed,
+            detail=self._format_detail(),
+        )
+
+    def on_document(self, res: DocumentDownloadResult) -> None:
+        self.completed += 1
+        self.last_item = res.task.key_id
+        match res.status:
+            case DocumentDownloadStatus.CACHED | DocumentDownloadStatus.SKIPPED_IMMUTABLE:
+                self.cached += 1
+            case DocumentDownloadStatus.UPDATED:
+                self.updated += 1
+            case DocumentDownloadStatus.UNCHANGED:
+                self.unchanged += 1
+            case _:
+                self.errors += 1
+        self._maybe_flush()
+
+    def on_calendar(self, res: CalendarDownloadResult) -> None:
+        self.completed += 1
+        self.last_item = f"{res.season} {res.entity_code}"
+        match res.status:
+            case CalendarDownloadStatus.CACHED | CalendarDownloadStatus.SKIPPED_IMMUTABLE:
+                self.cached += 1
+            case CalendarDownloadStatus.UPDATED:
+                self.updated += 1
+            case CalendarDownloadStatus.UNCHANGED:
+                self.unchanged += 1
+            case CalendarDownloadStatus.EMPTY:
+                self.blank += 1
+            case CalendarDownloadStatus.ERROR:
+                self.errors += 1
+        self._maybe_flush()
+
+    def on_fdme(self, res: FdmeDownloadResult) -> None:
+        self.completed += 1
+        self.last_item = res.task.match_code
+        match res.status:
+            case FdmeDownloadStatus.DOWNLOADED:
+                self.updated += 1
+            case FdmeDownloadStatus.ALREADY_PRESENT:
+                self.cached += 1
+            case FdmeDownloadStatus.BLANK_TEMPLATE:
+                self.blank += 1
+            case FdmeDownloadStatus.NOT_FOUND:
+                self.not_found += 1
+            case _:
+                self.errors += 1
+        self._maybe_flush()
+
+    def on_telemetry(self, snap: ConcurrencySnapshot) -> None:
+        self.concurrency = snap.current_concurrency
+        self.p50_ms = snap.recent_p50_latency * 1000.0
+        self.rate_per_sec = snap.download_rate_per_sec
+        self._maybe_flush(force=True)
+
+    def finish(self, label: str, summary_text: str) -> None:
+        final_total = max(1, self.total)
+        detail = self._format_detail()
+        final_detail = f"{summary_text} ({detail})" if detail else summary_text
+        self.progress.update(
+            self.task_id,
+            total=final_total,
+            completed=final_total,
+            description=f"[green]✓ {label}[/green]",
+            detail=final_detail,
+        )
 
 
 @dataclass(slots=True)
@@ -173,7 +310,7 @@ class PipelineTimer:
         table.add_column("Volume", justify="right")
         table.add_column("Cadence", justify="right", style="green")
         for step in self.steps:
-            volume = f"{step.items_count} {step.items_unit}"
+            volume = f"{step.items_count:,} {step.items_unit}"
             table.add_row(
                 step.label,
                 format_duration(step.duration),
@@ -196,14 +333,77 @@ class PipelineTimer:
         )
 
 
-def render_calendar_summary(output: Console, results: list[CalendarDownloadResult]) -> None:
-    """Affiche le détail des statuts des exports CSV de ligues."""
-    if not results:
+def render_acquisition_breakdown(
+    output: Console,
+    *,
+    entities_summary: DocumentBatchSummary | None,
+    clubs_summary: DocumentBatchSummary | None,
+    competitions_summary: DocumentBatchSummary | None,
+    calendar_results: list[CalendarDownloadResult],
+    adressier_summary: DocumentBatchSummary | None,
+) -> None:
+    """Affiche un tableau consolidé des statuts de téléchargement/cache par phase."""
+    rows: list[tuple[str, str, str, str]] = []
+
+    def add_doc_row(label: str, summary: DocumentBatchSummary | None) -> None:
+        if summary is None or not summary.results:
+            return
+        counts = summary.counts
+        cached = counts.get(DocumentDownloadStatus.CACHED, 0) + counts.get(
+            DocumentDownloadStatus.SKIPPED_IMMUTABLE, 0
+        )
+        updated = counts.get(DocumentDownloadStatus.UPDATED, 0)
+        unchanged = counts.get(DocumentDownloadStatus.UNCHANGED, 0)
+        errors = (
+            counts.get(DocumentDownloadStatus.ERROR, 0)
+            + counts.get(DocumentDownloadStatus.INVALID, 0)
+            + counts.get(DocumentDownloadStatus.NOT_FOUND, 0)
+            + counts.get(DocumentDownloadStatus.RATE_LIMITED, 0)
+        )
+        details: list[str] = []
+        if updated:
+            details.append(f"maj:{updated:,}")
+        if cached:
+            details.append(f"cache:{cached:,}")
+        if unchanged:
+            details.append(f"inchangé:{unchanged:,}")
+        if errors:
+            details.append(f"err:{errors:,}")
+        rate = f"{summary.throughput_rps:.1f} req/s" if summary.throughput_rps > 0 else "cache O(1)"
+        rows.append((label, f"{len(summary.results):,}", " · ".join(details), rate))
+
+    add_doc_row("Entités (annuaires)", entities_summary)
+    add_doc_row("Clubs", clubs_summary)
+    add_doc_row("Compétitions", competitions_summary)
+
+    if calendar_results:
+        cal_counts = Counter(r.status for r in calendar_results)
+        cal_details = [f"{st.value.lower()}:{cnt:,}" for st, cnt in cal_counts.items() if cnt > 0]
+        cal_total_time = sum(r.duration_s for r in calendar_results)
+        cal_rate = f"{len(calendar_results) / cal_total_time:.1f} exp/s" if cal_total_time > 0 else "cache O(1)"
+        rows.append(("Calendriers CSV", f"{len(calendar_results):,}", " · ".join(cal_details), cal_rate))
+
+    add_doc_row("Adressiers (équipes)", adressier_summary)
+
+    if not rows:
         return
-    counts = Counter(r.status for r in results)
-    parts = [f"{status.value}: {count}" for status, count in counts.items() if count > 0]
-    if parts:
-        output.print(f"[dim]Calendriers CSV : {' · '.join(parts)}[/dim]")
+
+    table = Table(box=box.SIMPLE, expand=True)
+    table.add_column("Phase", style="bold")
+    table.add_column("Tâches", justify="right")
+    table.add_column("Répartition")
+    table.add_column("Débit réseau", justify="right", style="cyan")
+    for label, total_str, detail_str, rate_str in rows:
+        table.add_row(label, total_str, detail_str, rate_str)
+
+    output.print(
+        Panel(
+            table,
+            title="[bold]Détail des acquisitions référentielles[/bold]",
+            border_style="dim",
+            box=box.ROUNDED,
+        )
+    )
 
 
 def render_fdme_summary(output: Console, summary: FdmeBatchSummary) -> None:
@@ -250,29 +450,184 @@ def render_fdme_summary(output: Console, summary: FdmeBatchSummary) -> None:
     )
 
 
-def _run_stage[RecordItem: Record](
+def _update_overall_detail(progress: Progress, overall_task_id: TaskID, step_label: str) -> None:
+    progress.update(overall_task_id, detail=f"[dim]{step_label}[/dim]")
+
+
+def _run_entities_stage(
     progress: Progress,
     overall_task_id: TaskID,
-    label: str,
-    unit: str,
-    operation: Callable[[], list[RecordItem]],
-) -> tuple[list[RecordItem], float]:
-    """Exécute une étape et laisse son état final visible dans la barre."""
-    task_id = progress.add_task(f"[cyan]{label}[/cyan]", total=1)
+    importer: EntitiesImporter,
+    selected_entity_codes: list[str],
+    all_entities: bool,
+    *,
+    engine_name: str,
+    concurrency_mode: str,
+    concurrency: int,
+    force: bool,
+) -> tuple[list[EntityRecord], float]:
+    _update_overall_detail(progress, overall_task_id, "Entités FFVB")
+    task_id = progress.add_task("[cyan]Entités FFVB[/cyan]", total=None, detail="[dim]liste & codes...[/dim]")
     started_at = time.perf_counter()
+    tracker: LiveStageTracker | None = None
     try:
-        records = operation()
+        records = importer.get_filtered_entities(selected_entity_codes, all_entities)
+        importer.enrich_entities_codes(records)
+        eligible = sum(
+            1
+            for e in records
+            if e.entity_type in (Echelon.REGIONAL, Echelon.DEPARTEMENTAL) and e.num_ffvb is not None
+        )
+        progress.update(task_id, total=max(1, eligible), completed=0, detail="[dim]annuaires...[/dim]")
+        tracker = LiveStageTracker(progress=progress, task_id=task_id, total=max(1, eligible))
+
+        importer.enrich_entities(
+            records,
+            engine_name=engine_name,
+            concurrency_mode=concurrency_mode,
+            concurrency=concurrency,
+            force=force,
+            on_progress=tracker.on_document,
+            on_telemetry=tracker.on_telemetry,
+        )
     except Exception:
-        progress.update(task_id, description=f"[red]✗ {label}[/red]")
+        progress.update(task_id, description="[red]✗ Entités FFVB[/red]")
         raise
 
-    progress.update(
-        task_id,
-        completed=1,
-        description=f"[green]✓ {label}[/green] · {len(records)} {unit}",
-    )
+    tracker.finish("Entités FFVB", f"[bold]{len(records):,}[/bold] entités")
     progress.advance(overall_task_id)
     return records, time.perf_counter() - started_at
+
+
+def _run_clubs_stage(
+    progress: Progress,
+    overall_task_id: TaskID,
+    importer: ClubsImporter,
+    entities: list[EntityRecord],
+    *,
+    engine_name: str,
+    concurrency_mode: str,
+    concurrency: int,
+    force: bool,
+) -> tuple[list[ClubRecord], float]:
+    _update_overall_detail(progress, overall_task_id, "Clubs FFVB")
+    unique_count = len({code for e in entities if e.clubs_code is not None for code in e.clubs_code})
+    total = max(1, unique_count)
+    task_id = progress.add_task("[cyan]Clubs FFVB[/cyan]", total=total, detail="")
+    tracker = LiveStageTracker(progress=progress, task_id=task_id, total=total)
+    started_at = time.perf_counter()
+
+    try:
+        clubs = importer.get_clubs(
+            None,
+            entities,
+            engine_name=engine_name,
+            concurrency_mode=concurrency_mode,
+            concurrency=concurrency,
+            force=force,
+            on_progress=tracker.on_document,
+            on_telemetry=tracker.on_telemetry,
+        )
+    except Exception:
+        progress.update(task_id, description="[red]✗ Clubs FFVB[/red]")
+        raise
+
+    tracker.finish("Clubs FFVB", f"[bold]{len(clubs):,}[/bold] clubs")
+    progress.advance(overall_task_id)
+    return clubs, time.perf_counter() - started_at
+
+
+def _run_competitions_stage(
+    progress: Progress,
+    overall_task_id: TaskID,
+    importer: CompetitionImporter,
+    entities: list[EntityRecord],
+    seasons: list[Season],
+    *,
+    engine_name: str,
+    concurrency_mode: str,
+    concurrency: int,
+    force: bool,
+) -> tuple[list[CompetitionRecord], float]:
+    _update_overall_detail(progress, overall_task_id, "Compétitions FFVB")
+    total = max(1, len(entities) * len(seasons))
+    task_id = progress.add_task("[cyan]Compétitions FFVB[/cyan]", total=total, detail="")
+    tracker = LiveStageTracker(progress=progress, task_id=task_id, total=total)
+    started_at = time.perf_counter()
+
+    try:
+        competitions = importer.get_competitions(
+            entities,
+            seasons,
+            engine_name=engine_name,
+            concurrency_mode=concurrency_mode,
+            concurrency=concurrency,
+            force=force,
+            on_progress=tracker.on_document,
+            on_telemetry=tracker.on_telemetry,
+        )
+    except Exception:
+        progress.update(task_id, description="[red]✗ Compétitions FFVB[/red]")
+        raise
+
+    tracker.finish("Compétitions FFVB", f"[bold]{len(competitions):,}[/bold] compétitions")
+    progress.advance(overall_task_id)
+    return competitions, time.perf_counter() - started_at
+
+
+def _run_adressier_stage(
+    progress: Progress,
+    overall_task_id: TaskID,
+    importer: AdressierImporter,
+    entities: list[EntityRecord],
+    competitions: list[CompetitionRecord],
+    seasons: list[Season],
+    *,
+    engine_name: str,
+    concurrency_mode: str,
+    concurrency: int,
+    force: bool,
+) -> tuple[list[TeamRecord], float]:
+    _update_overall_detail(progress, overall_task_id, "Équipes FFVB")
+    build_tasks_fn = getattr(importer, "build_tasks", None)
+    client_endpoints = getattr(getattr(importer, "client", None), "endpoints", None)
+    if callable(build_tasks_fn) and client_endpoints is not None:
+        planned = len(
+            importer.build_tasks(
+                entities,
+                competitions,
+                seasons,
+                endpoint=client_endpoints.clubs_adressier,
+                timeout=settings.ffvb_export_timeout,
+            )
+        )
+    else:
+        planned = len(entities) * len(seasons)
+
+    total = max(1, planned)
+    task_id = progress.add_task("[cyan]Équipes FFVB[/cyan]", total=total, detail="")
+    tracker = LiveStageTracker(progress=progress, task_id=task_id, total=total)
+    started_at = time.perf_counter()
+
+    try:
+        teams = importer.get_adressiers(
+            entities,
+            competitions,
+            seasons,
+            engine_name=engine_name,
+            concurrency_mode=concurrency_mode,
+            concurrency=concurrency,
+            force=force,
+            on_progress=tracker.on_document,
+            on_telemetry=tracker.on_telemetry,
+        )
+    except Exception:
+        progress.update(task_id, description="[red]✗ Équipes FFVB[/red]")
+        raise
+
+    tracker.finish("Équipes FFVB", f"[bold]{len(teams):,}[/bold] équipes")
+    progress.advance(overall_task_id)
+    return teams, time.perf_counter() - started_at
 
 
 def _run_calendar_stage(
@@ -286,16 +641,11 @@ def _run_calendar_stage(
     heavy_concurrency: int,
     force: bool,
 ) -> tuple[list[MatchRecord], float]:
+    _update_overall_detail(progress, overall_task_id, "Matchs FFVB")
     total = max(1, len(entities) * len(seasons))
-    task_id = progress.add_task("[cyan]Matchs FFVB[/cyan]", total=total)
+    task_id = progress.add_task("[cyan]Matchs FFVB[/cyan]", total=total, detail="")
+    tracker = LiveStageTracker(progress=progress, task_id=task_id, total=total)
     started_at = time.perf_counter()
-
-    def on_calendar_done(res: CalendarDownloadResult) -> None:
-        progress.advance(task_id)
-        progress.update(
-            task_id,
-            description=f"[cyan]Matchs FFVB[/cyan] · [dim]{res.season} {res.entity_code} ({res.status.value})[/dim]",
-        )
 
     try:
         matches = importer.get_matches(
@@ -304,17 +654,13 @@ def _run_calendar_stage(
             engine_name=engine_name,
             heavy_concurrency=heavy_concurrency,
             force=force,
-            on_progress=on_calendar_done,
+            on_progress=tracker.on_calendar,
         )
     except Exception:
         progress.update(task_id, description="[red]✗ Matchs FFVB[/red]")
         raise
 
-    progress.update(
-        task_id,
-        completed=total,
-        description=f"[green]✓ Matchs FFVB[/green] · {len(matches)} matchs",
-    )
+    tracker.finish("Matchs FFVB", f"[bold]{len(matches):,}[/bold] matchs")
     progress.advance(overall_task_id)
     return matches, time.perf_counter() - started_at
 
@@ -331,22 +677,11 @@ def _run_fdme_stage(
     force: bool,
     limit: int | None,
 ) -> FdmeBatchSummary:
+    _update_overall_detail(progress, overall_task_id, "FDME FFVB")
     tasks = importer.build_tasks(matches, limit=limit)
     total = max(1, len(tasks))
-    task_id = progress.add_task("[cyan]FDME FFVB[/cyan]", total=total)
-
-    def on_fdme_progress(_res: FdmeDownloadResult) -> None:
-        progress.advance(task_id)
-
-    def on_telemetry(snap: ConcurrencySnapshot) -> None:
-        progress.update(
-            task_id,
-            description=(
-                f"[cyan]FDME FFVB[/cyan] [dim](C={snap.current_concurrency} | "
-                f"P50={snap.recent_p50_latency * 1000:.0f}ms | "
-                f"{snap.download_rate_per_sec:.1f} PDF/s)[/dim]"
-            ),
-        )
+    task_id = progress.add_task("[cyan]FDME FFVB[/cyan]", total=total, detail="")
+    tracker = LiveStageTracker(progress=progress, task_id=task_id, total=total)
 
     try:
         summary = importer.download_fdmes(
@@ -356,8 +691,8 @@ def _run_fdme_stage(
             concurrency=concurrency,
             force=force,
             limit=limit,
-            on_progress=on_fdme_progress,
-            on_telemetry=on_telemetry,
+            on_progress=tracker.on_fdme,
+            on_telemetry=tracker.on_telemetry,
         )
     except Exception:
         progress.update(task_id, description="[red]✗ FDME FFVB[/red]")
@@ -365,11 +700,7 @@ def _run_fdme_stage(
 
     downloaded = summary.counts.get(FdmeDownloadStatus.DOWNLOADED, 0)
     cached = summary.counts.get(FdmeDownloadStatus.ALREADY_PRESENT, 0)
-    progress.update(
-        task_id,
-        completed=total,
-        description=f"[green]✓ FDME FFVB[/green] · {downloaded} téléchargées, {cached} en cache",
-    )
+    tracker.finish("FDME FFVB", f"[bold]{downloaded + cached:,}[/bold] prêtes")
     progress.advance(overall_task_id)
     return summary
 
@@ -398,6 +729,10 @@ def import_data(
     effective_engine = (engine or settings.ffvb_http_engine).lower()
     effective_mode = (concurrency_mode.value if concurrency_mode else settings.ffvb_concurrency_mode).lower()
     effective_concurrency = concurrency if concurrency is not None else settings.ffvb_fdme_concurrency
+    effective_ref_concurrency = concurrency if concurrency is not None else settings.ffvb_referential_concurrency
+    effective_addr_concurrency = (
+        heavy_concurrency if heavy_concurrency is not None else settings.ffvb_addressier_concurrency
+    )
     effective_heavy = (
         heavy_concurrency if heavy_concurrency is not None else settings.ffvb_calendar_heavy_concurrency
     )
@@ -420,42 +755,58 @@ def import_data(
     )
 
     timer = PipelineTimer()
+    entities_summary: DocumentBatchSummary | None = None
+    clubs_summary: DocumentBatchSummary | None = None
+    competitions_summary: DocumentBatchSummary | None = None
+    adressier_summary: DocumentBatchSummary | None = None
     calendar_results: list[CalendarDownloadResult] = []
     fdme_summary: FdmeBatchSummary | None = None
 
     with DatabaseSession() as session, FfvbClient(archive_mode=archive_mode) as ffvb_client:
         entities_importer = EntitiesImporter(session=session, client=ffvb_client)
         with make_progress(console) as progress:
-            overall_task_id = progress.add_task("[bold]Import FFVB[/bold]", total=steps_count)
-            entity_records, duration = _run_stage(
+            overall_task_id = progress.add_task("[bold]Import FFVB[/bold]", total=steps_count, detail="")
+            entity_records, duration = _run_entities_stage(
                 progress,
                 overall_task_id,
-                "Entités FFVB",
-                "entités",
-                lambda: _fetch_entities(entities_importer, selected_entity_codes, all_entities),
+                entities_importer,
+                selected_entity_codes,
+                all_entities,
+                engine_name=effective_engine,
+                concurrency_mode=effective_mode,
+                concurrency=effective_ref_concurrency,
+                force=force,
             )
+            entities_summary = getattr(entities_importer, "last_summary", None)
             timer.record("Entités FFVB", duration, len(entity_records), "entités")
 
             clubs_importer = ClubsImporter(session=session, client=ffvb_client)
-            clubs: list[ClubRecord]
-            clubs, duration = _run_stage(
+            clubs, duration = _run_clubs_stage(
                 progress,
                 overall_task_id,
-                "Clubs FFVB",
-                "clubs",
-                lambda: clubs_importer.get_clubs(ffvb_client, entity_records),
+                clubs_importer,
+                entity_records,
+                engine_name=effective_engine,
+                concurrency_mode=effective_mode,
+                concurrency=effective_ref_concurrency,
+                force=force,
             )
+            clubs_summary = getattr(clubs_importer, "last_summary", None)
             timer.record("Clubs FFVB", duration, len(clubs), "clubs")
 
             competition_importer = CompetitionImporter(session=session, client=ffvb_client)
-            competitions: list[CompetitionRecord]
-            competitions, duration = _run_stage(
+            competitions, duration = _run_competitions_stage(
                 progress,
                 overall_task_id,
-                "Compétitions FFVB",
-                "compétitions",
-                lambda: competition_importer.get_competitions(entity_records, selected_seasons),
+                competition_importer,
+                entity_records,
+                selected_seasons,
+                engine_name=effective_engine,
+                concurrency_mode=effective_mode,
+                concurrency=effective_ref_concurrency,
+                force=force,
             )
+            competitions_summary = getattr(competition_importer, "last_summary", None)
             timer.record("Compétitions FFVB", duration, len(competitions), "compétitions")
 
             calendar_importer = CalendarImporter(session=session, client=ffvb_client)
@@ -473,14 +824,19 @@ def import_data(
             timer.record("Matchs FFVB", duration, len(matches), "matchs")
 
             adressier_importer = AdressierImporter(session=session, client=ffvb_client)
-            teams: list[TeamRecord]
-            teams, duration = _run_stage(
+            teams, duration = _run_adressier_stage(
                 progress,
                 overall_task_id,
-                "Équipes FFVB",
-                "équipes",
-                lambda: adressier_importer.get_adressiers(entity_records, competitions, selected_seasons),
+                adressier_importer,
+                entity_records,
+                competitions,
+                selected_seasons,
+                engine_name=effective_engine,
+                concurrency_mode=effective_mode,
+                concurrency=effective_addr_concurrency,
+                force=force,
             )
+            adressier_summary = getattr(adressier_importer, "last_summary", None)
             timer.record("Équipes FFVB", duration, len(teams), "équipes")
 
             if not skip_fdme:
@@ -498,23 +854,23 @@ def import_data(
                 )
                 timer.record("FDME FFVB", fdme_summary.wall_time, len(fdme_summary.results), "FDME")
 
+            progress.update(
+                overall_task_id,
+                description="[bold green]✓ Import FFVB[/bold green]",
+                detail="[green]terminé[/green]",
+            )
+
     timer.render_summary(console)
-    render_calendar_summary(console, calendar_results)
+    render_acquisition_breakdown(
+        console,
+        entities_summary=entities_summary,
+        clubs_summary=clubs_summary,
+        competitions_summary=competitions_summary,
+        calendar_results=calendar_results,
+        adressier_summary=adressier_summary,
+    )
     if fdme_summary is not None:
         render_fdme_summary(console, fdme_summary)
-
-
-def _fetch_entities(
-    importer: EntitiesImporter,
-    selected_entity_codes: list[str],
-    all_entities: bool,
-) -> list[EntityRecord]:
-    """Récupère et enrichit les entités avant les étapes dépendantes."""
-    entities_importer = importer
-    records = entities_importer.get_filtered_entities(selected_entity_codes, all_entities)
-    entities_importer.enrich_entities_codes(records)
-    entities_importer.enrich_entities(records)
-    return records
 
 
 def render_config_panel(

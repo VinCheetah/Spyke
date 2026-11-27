@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from spyke.domain.entities.organisation import Season
-from spyke.domain.enums import Echelon, RoleReferee
+from spyke.domain.enums import Echelon, RoleReferee, Side, TypeSanction
 
 
 class Record:
@@ -134,38 +134,130 @@ class TeamRecord(Record):
     correspondant_portable: str | None = None
 
 
+@dataclass
+class PlayerRecord(Record):
+    """Player listed on an FFVB FDME team sheet."""
+
+    name: str
+    jersey: str | None = None
+    licence: str | None = None
+    is_captain: bool = False
+    is_libero: bool = False
+
+    @property
+    def external_id(self) -> str:
+        return self.licence or f"{self.jersey or '?'}:{self.name}"
+
+
+@dataclass
+class CoachRecord(Record):
+    """Team staff official listed on an FFVB FDME sheet (EA, EB, EC, ME, SO, etc.)."""
+
+    role: str
+    name: str
+    licence: str | None = None
+
+    @property
+    def external_id(self) -> str:
+        return self.licence or f"{self.role}:{self.name}"
+
+
+@dataclass
 class TeamDataRecord(Record):
+    """Team roster, staff, and aggregate match stats extracted from an FDME."""
+
     is_A_team: bool
     is_Left_team: bool
     team_name: str | None = None
-    players: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
-    liberos: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
-    coaches: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    captain_jersey: str | None = None
+    players: list[PlayerRecord] = field(default_factory=list[PlayerRecord])
+    liberos: list[PlayerRecord] = field(default_factory=list[PlayerRecord])
+    coaches: list[CoachRecord] = field(default_factory=list[CoachRecord])
+    total_timeouts: int | None = None
+    total_replacements: int | None = None
+    sets_won: int | None = None
+    total_points: int | None = None
+
+    @property
+    def external_id(self) -> str:
+        return self.team_name or ("A" if self.is_A_team else "B")
 
 
+@dataclass
+class TimeoutRecord(Record):
+    """Timeout taken during a set, with score (team_score, opponent_score)."""
+
+    team_score: int
+    opponent_score: int
+
+
+@dataclass
+class ReplacementRecord(Record):
+    """Player substitution recorded on a set position box."""
+
+    player_in: str | None
+    player_out: str | None
+    position: int
+    team_score: int | None = None
+    opponent_score: int | None = None
+    is_closed: bool = False
+
+
+@dataclass
 class TeamSetDataRecord(Record):
-    formation: str | None = None
+    """Detailed per-team events and rotations for a single set."""
+
+    is_A_team: bool = True
+    formation: dict[int, str] = field(default_factory=dict[int, str])
     first_server: bool | None = None
-    timeouts: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
-    replacements: list[tuple[int, str, str]] = field(default_factory=list[tuple[int, str, str]])
-    services: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
+    points: int | None = None
+    won: bool | None = None
+    timeouts: list[TimeoutRecord] = field(default_factory=list[TimeoutRecord])
+    replacements: list[ReplacementRecord] = field(default_factory=list[ReplacementRecord])
+    services: dict[int, list[int]] = field(default_factory=dict[int, list[int]])
+    had_initial_x: bool = False
+    final_service_position: int | None = None
+    timeouts_count: int | None = None
+    replacements_count: int | None = None
 
 
+@dataclass
 class SetRecord(Record):
+    """Full data for one set (teams mapped to match left/home and right/away)."""
+
     number: int
-    score: str | None = None
+    score: tuple[int, int] | None = None
+    score_a: int | None = None
+    score_b: int | None = None
     left_team_data: TeamSetDataRecord | None = None
     right_team_data: TeamSetDataRecord | None = None
+    first_serving_side: Side | None = None
     begin_time: str | None = None
     end_time: str | None = None
+    duration_minutes: int | None = None
+    court_switch_score: tuple[int, int] | None = None
+
+
+@dataclass
+class SanctionRecord(Record):
+    """Sanction recorded in the FDME sanctions table."""
+
+    sanction_type: TypeSanction
+    team: str
+    set_number: int
+    score: tuple[int, int] | None = None
+    player_jersey: str | None = None
 
 
 @dataclass
 class FdmeRecord(Record):
+    """Complete structured data extracted from an FFVB FDME match sheet PDF."""
+
     code: str | None = None
     entity: str | None = None
     season: Season | None = None
     date: str | None = None
+    raw_date: str | None = None
     time: str | None = None
     venue: str | None = None
     city: str | None = None
@@ -175,6 +267,25 @@ class FdmeRecord(Record):
     competition_name: str | None = None
     competition_entity: str | None = None
 
-    team_data: list[TeamDataRecord] = field(default_factory=list["TeamDataRecord"])
+    played: bool = False
+    forfeit: bool = False
+    winner: str | None = None
+    score_final: str | None = None
+    sets_a: int | None = None
+    sets_b: int | None = None
+    home_sets: int | None = None
+    away_sets: int | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    duration: str | None = None
+    total_duration_minutes: int | None = None
 
+    team_data: list[TeamDataRecord] = field(default_factory=list[TeamDataRecord])
     sets: list[SetRecord] = field(default_factory=list[SetRecord])
+    referees: list[RefereeRecord] = field(default_factory=list[RefereeRecord])
+    sanctions: list[SanctionRecord] = field(default_factory=list[SanctionRecord])
+    remarks: str | None = None
+
+    @property
+    def external_id(self) -> str:
+        return self.code or ""

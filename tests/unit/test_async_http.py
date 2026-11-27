@@ -15,6 +15,13 @@ from spyke.infrastructure.sources.async_http import (
 
 def test_httpx_async_engine_fetches_and_enforces_max_bytes() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            from urllib.parse import parse_qs
+
+            parsed = parse_qs(request.content.decode())
+            poules = ",".join(parsed.get("adr_poule[]", []))
+            club = parsed.get("id_club", [""])[0]
+            return httpx.Response(200, content=f"post:{club}:{poules}".encode(), request=request)
         if request.url.path.endswith("/big"):
             return httpx.Response(200, content=b"x" * 2048, request=request)
         if request.url.path.endswith("/missing"):
@@ -47,6 +54,10 @@ def test_httpx_async_engine_fetches_and_enforces_max_bytes() -> None:
             too_big = await engine.fetch("/big")
             assert "exceeds max size" in too_big.error
 
+            posted = await engine.post("/resu/post.php", data={"id_club": "0690000", "adr_poule[]": ["P1", "P2"]})
+            assert posted.status_code == 200
+            assert posted.body == b"post:0690000:P1,P2"
+
     asyncio.run(run())
 
 
@@ -69,6 +80,16 @@ class _LocalTestHandler(BaseHTTPRequestHandler):
         payload = f"path={self.path}".encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length).decode("utf-8")
+        payload = f"POST {self.path} body={body}".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -103,6 +124,15 @@ def test_pycurl_async_engine_reuses_connections_and_enforces_limits() -> None:
 
             too_big = await engine.fetch("/big")
             assert "exceeds max size" in too_big.error
+
+            # Verify POST followed by GET on reused handles resets HTTPGET cleanly
+            post_res = await engine.post("/adressier/rech_aff_club.php", data={"id_club": "0690001"})
+            assert post_res.status_code == 200
+            assert post_res.body == b"POST /ffvbapp/adressier/rech_aff_club.php body=id_club=0690001"
+
+            get_after_post = await engine.fetch("/resu/ffvolley_fdme.php", params={"codmatch": "AFTER"})
+            assert get_after_post.status_code == 200
+            assert get_after_post.body == b"path=/ffvbapp/resu/ffvolley_fdme.php?codmatch=AFTER"
 
         # Creating a second engine after close() must not reuse stale closed handles/share
         async with create_async_engine("pycurl", base_url=base_url, worker_threads=2) as engine2:

@@ -28,10 +28,14 @@ class Settings(BaseSettings):
     archive_dir: Path = Path("")
     logs_dir: Path = Path("")
 
-    # Base de données - Sera mise à jour dans __init__
+    # Base de données principale (données canoniques volley)
     # PostgreSQL: postgresql://user:password@localhost:5432/spyke
     # SQLite: sqlite:///absolute/path/to/data/spyke.db
     database_url: str = ""
+
+    # Base de données de l'archive (indépendante de la base principale)
+    # Par défaut: sqlite:///absolute/path/to/data/archive/archive.db
+    archive_database_url: str = ""
 
     # PostgreSQL spécifique (optionnel, pour construction dynamique de l'URL)
     postgres_host: str | None = None
@@ -51,6 +55,9 @@ class Settings(BaseSettings):
     ffvb_fdme_min_concurrency: int = 4
     ffvb_calendar_concurrency: int = 6
     ffvb_calendar_heavy_concurrency: int = 2
+    ffvb_referential_concurrency: int = 12
+    ffvb_referential_min_concurrency: int = 4
+    ffvb_addressier_concurrency: int = 6
     ffvb_retries: int = 3
 
     # Serveur Web
@@ -85,6 +92,10 @@ class Settings(BaseSettings):
                 # SQLite avec chemin absolu
                 db_path = self.data_dir / "spyke.db"
                 self.database_url = f"sqlite:///{db_path}"
+
+        if not self.archive_database_url:
+            archive_db_path = self.archive_dir / "archive.db"
+            self.archive_database_url = f"sqlite:///{archive_db_path}"
 
     def _build_postgres_url(self) -> str:
         """Construit l'URL PostgreSQL depuis les variables individuelles."""

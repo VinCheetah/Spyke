@@ -26,6 +26,7 @@ from spyke.domain.enums import ArchiveMode, Echelon, RawDataCategory
 from spyke.infrastructure.ffvb.validators import is_html_error_response
 from spyke.infrastructure.sources.async_http import AsyncHttpEngine, create_async_engine
 from spyke.infrastructure.sources.http import HttpDocument
+from spyke.infrastructure.storage.models import ArchiveStatus
 from spyke.infrastructure.storage.service import ArchiveService
 
 logger = logging.getLogger(__name__)
@@ -235,7 +236,9 @@ class BulkCalendarDownloader:
         task: CalendarTask,
         engine: AsyncHttpEngine,
     ) -> CalendarDownloadResult:
-        archive_params = {"season": task.season, "entity_code": task.entity_code}
+        archive_params: dict[str, str] = {"season": task.season, "entity_code": task.entity_code}
+        if task.pool_code:
+            archive_params["pool_code"] = task.pool_code
         mode = self.config.archive_mode
 
         if mode == ArchiveMode.OFFLINE:
@@ -272,7 +275,7 @@ class BulkCalendarDownloader:
 
         if mode == ArchiveMode.REFRESH and not task.is_current_season and not self.config.force:
             entry = self.archive.get_entry(category=RawDataCategory.CALENDAR, params=archive_params)
-            if entry is not None and entry.status == "archived" and entry.body_size > 300:
+            if entry is not None and entry.status == ArchiveStatus.ARCHIVED and entry.file_size > 300:
                 doc = self.archive.load(category=RawDataCategory.CALENDAR, params=archive_params)
                 if doc is not None:
                     return CalendarDownloadResult(
@@ -280,8 +283,8 @@ class BulkCalendarDownloader:
                         season=task.season,
                         status=CalendarDownloadStatus.SKIPPED_IMMUTABLE,
                         document=doc,
-                        file_size=entry.body_size,
-                        sha256=entry.sha256,
+                        file_size=entry.file_size,
+                        sha256=entry.sha256 or "",
                     )
 
         t0 = time.perf_counter()
@@ -338,7 +341,6 @@ class BulkCalendarDownloader:
                 document=document,
                 category=RawDataCategory.CALENDAR,
                 params=archive_params,
-                write_sidecar=True,
                 fsync=False,
             )
 

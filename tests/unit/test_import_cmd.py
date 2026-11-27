@@ -10,6 +10,12 @@ from spyke.cli.commands import import_cmd
 from spyke.domain.entities.organisation import Season
 from spyke.domain.enums import ArchiveMode, Echelon
 from spyke.infrastructure.ffvb.bulk_calendar import CalendarDownloadResult, CalendarDownloadStatus
+from spyke.infrastructure.ffvb.bulk_documents import (
+    DocumentBatchSummary,
+    DocumentDownloadResult,
+    DocumentDownloadStatus,
+    DocumentTask,
+)
 from spyke.infrastructure.ffvb.bulk_fdme import (
     FdmeBatchSummary,
     FdmeDownloadResult,
@@ -17,6 +23,7 @@ from spyke.infrastructure.ffvb.bulk_fdme import (
     FdmeTask,
 )
 from spyke.infrastructure.ffvb.dto import ClubRecord, CompetitionRecord, EntityRecord, MatchRecord, TeamRecord
+from spyke.infrastructure.sources.concurrency import ConcurrencySnapshot
 
 
 def test_import_data_propagates_archive_mode_and_options(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,21 +52,23 @@ def test_import_data_propagates_archive_mode_and_options(monkeypatch: pytest.Mon
         def enrich_entities_codes(self, *_args: object) -> None:
             pass
 
-        def enrich_entities(self, *_args: object) -> None:
-            pass
+        def enrich_entities(self, *_args: object, **kwargs: object) -> None:
+            captured["entities_kwargs"] = kwargs
 
     class DummyClubsImporter:
         def __init__(self, **_kwargs: object) -> None:
-            pass
+            self.last_summary: DocumentBatchSummary | None = None
 
-        def get_clubs(self, *_args: object) -> list[ClubRecord]:
+        def get_clubs(self, *_args: object, **kwargs: object) -> list[ClubRecord]:
+            captured["clubs_kwargs"] = kwargs
             return []
 
     class DummyCompetitionImporter:
         def __init__(self, **_kwargs: object) -> None:
-            pass
+            self.last_summary: DocumentBatchSummary | None = None
 
-        def get_competitions(self, *_args: object) -> list[CompetitionRecord]:
+        def get_competitions(self, *_args: object, **kwargs: object) -> list[CompetitionRecord]:
+            captured["competitions_kwargs"] = kwargs
             return []
 
     class DummyCalendarImporter:
@@ -96,9 +105,10 @@ def test_import_data_propagates_archive_mode_and_options(monkeypatch: pytest.Mon
 
     class DummyAdressierImporter:
         def __init__(self, **_kwargs: object) -> None:
-            pass
+            self.last_summary: DocumentBatchSummary | None = None
 
-        def get_adressiers(self, *_args: object) -> list[TeamRecord]:
+        def get_adressiers(self, *_args: object, **kwargs: object) -> list[TeamRecord]:
+            captured["adressier_kwargs"] = kwargs
             return []
 
     class DummyFdmeImporter:
@@ -157,6 +167,59 @@ def test_import_data_propagates_archive_mode_and_options(monkeypatch: pytest.Mon
     assert fdme_kwargs["concurrency"] == 8
     assert fdme_kwargs["limit"] == 5
 
+    clubs_kwargs = captured["clubs_kwargs"]
+    assert isinstance(clubs_kwargs, dict)
+    assert clubs_kwargs["engine_name"] == "httpx"
+    assert clubs_kwargs["concurrency"] == 8
+
+    assert "entities_kwargs" in captured
+    assert "competitions_kwargs" in captured
+    assert "adressier_kwargs" in captured
+
     rendered = output.getvalue()
     assert "Bilan de l'importation" in rendered
     assert "Bilan Téléchargement FDME" in rendered
+    assert "Calendriers CSV" in rendered
+
+
+def test_live_stage_tracker_tracks_counters_and_telemetry() -> None:
+    from spyke.domain.enums import RawDataCategory
+
+    output = StringIO()
+    con = Console(file=output, width=120)
+    with import_cmd.make_progress(con) as progress:
+        task_id = progress.add_task("[cyan]Clubs FFVB[/cyan]", total=3, detail="")
+        tracker = import_cmd.LiveStageTracker(progress=progress, task_id=task_id, total=3)
+        task = DocumentTask(
+            key_id="0690001",
+            category=RawDataCategory.CLUBS,
+            archive_params={"id_club": "0690001"},
+            endpoint="/adressier/rech_aff_club.php",
+        )
+        tracker.on_document(DocumentDownloadResult(task=task, status=DocumentDownloadStatus.UPDATED))
+        tracker.on_document(DocumentDownloadResult(task=task, status=DocumentDownloadStatus.CACHED))
+        tracker.on_document(DocumentDownloadResult(task=task, status=DocumentDownloadStatus.ERROR))
+        tracker.on_telemetry(
+            ConcurrencySnapshot(
+                timestamp=1.0,
+                elapsed_seconds=1.0,
+                current_concurrency=12,
+                active_requests=4,
+                queued_requests=2,
+                completed_requests=3,
+                download_rate_per_sec=25.0,
+                recent_p50_latency=0.2,
+                recent_p95_latency=0.4,
+                error_count=1,
+            )
+        )
+        tracker.finish("Clubs FFVB", "[bold]2[/bold] clubs")
+
+        rich_task = progress.tasks[0]
+        assert rich_task.completed == 3
+        detail = str(rich_task.fields["detail"])
+        assert "C=12" in detail
+        assert "P50=200ms" in detail
+        assert "maj:1" in detail
+        assert "cache:1" in detail
+        assert "err:1" in detail

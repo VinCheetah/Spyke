@@ -1,10 +1,13 @@
 import os
 from collections.abc import Iterator
+from types import TracebackType
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session as SQLAlchemySession
 from sqlalchemy.orm import sessionmaker
+
+from spyke.config import settings
 
 Session = SQLAlchemySession
 
@@ -13,8 +16,8 @@ _SessionLocal: sessionmaker[Session] | None = None
 
 
 def database_url() -> str:
-    """Return the configured database URL."""
-    return os.getenv("SPYKE_DATABASE_URL", "sqlite:///spyke.db")
+    """Return the configured main database URL."""
+    return os.getenv("SPYKE_DATABASE_URL") or settings.database_url
 
 
 def create_database_engine(url: str | None = None) -> Engine:
@@ -67,7 +70,12 @@ class DatabaseSession:
     def __enter__(self) -> Session:
         return self.session
 
-    def __exit__(self, exc_type, exc_value, traceback) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
         self.session.close()
 
 
