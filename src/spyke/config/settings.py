@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     ffvb_base_url: str = "https://www.ffvbbeach.org/ffvbapp/"
     ffvb_request_delay: float = 0.05  # Délai entre requêtes (secondes)
     ffvb_timeout: int = 30
+    ffvb_export_timeout: float = 90.0  # Timeout long pour les gros exports CSV (MySQL FFVB)
+    ffvb_http_engine: Literal["pycurl", "httpx"] = "pycurl"
+    ffvb_concurrency_mode: Literal["aimd", "gradient", "static"] = "aimd"
+    ffvb_fdme_concurrency: int = 16
+    ffvb_fdme_min_concurrency: int = 4
+    ffvb_calendar_concurrency: int = 6
+    ffvb_calendar_heavy_concurrency: int = 2
+    ffvb_retries: int = 3
 
     # Serveur Web
     web_host: str = "127.0.0.1"

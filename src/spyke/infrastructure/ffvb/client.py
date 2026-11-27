@@ -1,49 +1,58 @@
+from __future__ import annotations
+
+import inspect
 import json
+from collections.abc import Callable
 from functools import wraps
-from typing import Any
+from types import TracebackType
+from typing import Any, ParamSpec, Self, cast
 from urllib.parse import urlencode
 
 from spyke.config import settings
 from spyke.domain.entities import Season
 from spyke.domain.enums import ArchiveMode, Echelon, RawDataCategory
+from spyke.infrastructure.ffvb.bulk_calendar import BulkCalendarDownloader, CalendarDownloadConfig
+from spyke.infrastructure.ffvb.bulk_fdme import BulkFdmeDownloader, FdmeDownloadConfig
 from spyke.infrastructure.ffvb.endpoints import FfvbEndpoints
+from spyke.infrastructure.sources.concurrency import ConcurrencyMode
 from spyke.infrastructure.sources.http import HttpDocument, SourceHttpClient
 from spyke.infrastructure.storage.service import ArchiveService
 
+P = ParamSpec("P")
 
-def archive(category: RawDataCategory):
-    def decorator(func: Any) -> Any:
+
+def archive(category: RawDataCategory) -> Callable[[Callable[P, HttpDocument]], Callable[P, HttpDocument]]:
+    def decorator(func: Callable[P, HttpDocument]) -> Callable[P, HttpDocument]:
+        sig = inspect.signature(func)
+
         @wraps(func)
-        def wrapper(ffvb_client: "FfvbClient", *args, **kwargs) -> HttpDocument:
-            params: dict[str, Any] = kwargs or {}
-            service: ArchiveService = ArchiveService()
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> HttpDocument:
+            bound = sig.bind(*args, **kwargs)
+            bound.apply_defaults()
+            ffvb_client = cast("FfvbClient", bound.arguments["self"])
+            params: dict[str, Any] = {
+                key: value for key, value in bound.arguments.items() if key != "self"
+            }
+            service = ffvb_client.archive
             match ffvb_client.archive_mode:
                 case ArchiveMode.USE:
-                    # Check if the document is already in the archive
                     document = service.load(params=params, category=category)
-                    if document:
+                    if document is not None:
                         return document
-                    else:
-                        # Fetch the document and store it in the archive
-                        document = func(ffvb_client, *args, **kwargs)
-                        service.save(document=document, category=category, params=params)
-                        return document
+                    document = func(*args, **kwargs)
+                    service.save(document=document, category=category, params=params)
+                    return document
                 case ArchiveMode.REFRESH:
-                    # Fetch the document and store it in the archive, overwriting any existing entry
-                    document = func(ffvb_client, *args, **kwargs)
+                    document = func(*args, **kwargs)
                     service.save(document=document, category=category, params=params)
                     return document
                 case ArchiveMode.OFFLINE:
-                    # Attempt to retrieve the document from the archive, raise an error if not found
                     document = service.load(params=params, category=category)
-                    if document:
+                    if document is not None:
                         return document
-                    else:
-                        raise ValueError(f"Document not found in archive for category {category}.")
+                    raise ValueError(f"Document not found in archive for category {category}.")
                 case ArchiveMode.DISABLED:
-                    # Fetch the document without interacting with the archive
-                    return func(ffvb_client, *args, **kwargs)
-            return func(ffvb_client, *args, **kwargs)
+                    return func(*args, **kwargs)
 
         return wrapper
 
@@ -51,16 +60,36 @@ def archive(category: RawDataCategory):
 
 
 class FfvbClient:
-    """Acquisition facade for FFVolley referential documents."""
+    """Acquisition facade for FFVolley referential documents and bulk downloaders."""
 
     def __init__(
         self,
         http: SourceHttpClient | None = None,
         endpoints: FfvbEndpoints | None = None,
+        *,
+        archive: ArchiveService | None = None,
+        archive_mode: ArchiveMode = ArchiveMode.USE,
     ) -> None:
-        self.http = http or SourceHttpClient(settings.ffvb_base_url)
+        self.http = http or SourceHttpClient(settings.ffvb_base_url, timeout=float(settings.ffvb_timeout))
         self.endpoints = endpoints or FfvbEndpoints()
-        self.archive_mode: ArchiveMode = ArchiveMode.USE
+        self.archive = archive or ArchiveService()
+        self.archive_mode: ArchiveMode = archive_mode
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the HTTP client and SQLite archive index."""
+        self.http.close()
+        self.archive.close()
 
     @archive(category=RawDataCategory.ENTITIES)
     def fetch_entities(self) -> HttpDocument:
@@ -85,7 +114,7 @@ class FfvbClient:
     def fetch_entity_directory(self, entity_code: str, entity_type: Echelon) -> HttpDocument:
         """Fetch a league or committee directory page.
 
-        ``entity_code`` is the numeric code used by the FFVB directory form
+        ``entity_code`` is the numeric code used by the FFVB directory form.
         """
         params = self.endpoints.entities_directory_params.copy()
         match entity_type:
@@ -120,7 +149,11 @@ class FfvbClient:
         }
         if pool_code:
             params["poule"] = pool_code
-        return self.http.fetch(self.endpoints.calendar_export, params=params)
+        return self.http.fetch(
+            self.endpoints.calendar_export,
+            params=params,
+            timeout=settings.ffvb_export_timeout,
+        )
 
     @archive(category=RawDataCategory.ADDRESSIER)
     def fetch_addressier(self, entity_code: str, season: Season, pool_codes: list[str]) -> HttpDocument:
@@ -146,7 +179,59 @@ class FfvbClient:
     def match_sheet_url(self, entity_code: str, season: Season, match_code: str) -> str:
         """Build the canonical FFVB FDME URL for a discovered match."""
         query = urlencode({"saison": season.code, "codent": entity_code, "codmatch": match_code})
-        return f"{self.http.base_url}{self.endpoints.match_sheet}?{query}"
+        return f"{self.http.base_url}{self.endpoints.fdme}?{query}"
+
+    def create_calendar_downloader(
+        self,
+        *,
+        engine_name: str | None = None,
+        concurrency: int | None = None,
+        heavy_concurrency: int | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+        force: bool = False,
+    ) -> BulkCalendarDownloader:
+        """Create a configured ``BulkCalendarDownloader`` sharing this client's archive and mode."""
+        config = CalendarDownloadConfig(
+            base_url=self.http.base_url,
+            endpoint=self.endpoints.calendar_export,
+            archive_mode=self.archive_mode,
+            engine_name=engine_name or settings.ffvb_http_engine,
+            concurrency=concurrency if concurrency is not None else settings.ffvb_calendar_concurrency,
+            heavy_concurrency=(
+                heavy_concurrency if heavy_concurrency is not None else settings.ffvb_calendar_heavy_concurrency
+            ),
+            timeout=timeout if timeout is not None else settings.ffvb_export_timeout,
+            max_retries=max_retries if max_retries is not None else settings.ffvb_retries,
+            force=force,
+        )
+        return BulkCalendarDownloader(config=config, archive=self.archive)
+
+    def create_fdme_downloader(
+        self,
+        *,
+        engine_name: str | None = None,
+        concurrency_mode: ConcurrencyMode | str | None = None,
+        max_concurrency: int | None = None,
+        min_concurrency: int | None = None,
+        timeout: float | None = None,
+        retries: int | None = None,
+        force: bool = False,
+    ) -> BulkFdmeDownloader:
+        """Create a configured ``BulkFdmeDownloader`` sharing this client's archive and mode."""
+        config = FdmeDownloadConfig(
+            base_url=self.http.base_url,
+            endpoint=self.endpoints.fdme,
+            archive_mode=self.archive_mode,
+            engine_name=engine_name or settings.ffvb_http_engine,
+            concurrency_mode=concurrency_mode or settings.ffvb_concurrency_mode,
+            max_concurrency=max_concurrency if max_concurrency is not None else settings.ffvb_fdme_concurrency,
+            min_concurrency=min_concurrency if min_concurrency is not None else settings.ffvb_fdme_min_concurrency,
+            timeout=timeout if timeout is not None else float(settings.ffvb_timeout),
+            retries=retries if retries is not None else settings.ffvb_retries,
+            force=force,
+        )
+        return BulkFdmeDownloader(config=config, archive=self.archive)
 
 
 def decode_json(document: HttpDocument) -> Any:

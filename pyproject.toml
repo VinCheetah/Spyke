@@ -24,6 +24,7 @@ dependencies = [
     "rich>=15.0.0",
     "html5>=0.0.9",
     "html5lib>=1.1",
+    "pycurl>=7.49.0",
 ]
 
 [dependency-groups]

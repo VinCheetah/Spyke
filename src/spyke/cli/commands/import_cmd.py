@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
+    MofNCompleteColumn,
     Progress,
     ProgressColumn,
     SpinnerColumn,
@@ -33,26 +35,38 @@ from spyke.application.imports.fdme import FdmeImporter
 from spyke.cli.args import (
     AllEntitiesParam,
     ArchiveModeParam,
+    ConcurrencyModeParam,
+    ConcurrencyParam,
     DryRunParam,
+    EngineParam,
     EntityParam,
     ForceParam,
+    HeavyConcurrencyParam,
     LimitParam,
     SeasonParam,
+    SkipFdmeParam,
     VerboseParam,
 )
 from spyke.cli.shared.arg_resolver import resolve_seasons
 from spyke.cli.shared.output_formatting import max_show
+from spyke.config import settings
 from spyke.domain.entities.organisation import Season
 from spyke.domain.enums import ArchiveMode
+from spyke.infrastructure.ffvb.bulk_calendar import CalendarDownloadResult
+from spyke.infrastructure.ffvb.bulk_fdme import (
+    FdmeBatchSummary,
+    FdmeDownloadResult,
+    FdmeDownloadStatus,
+)
 from spyke.infrastructure.ffvb.dto import (
     ClubRecord,
     CompetitionRecord,
     EntityRecord,
-    FdmeRecord,
     MatchRecord,
     Record,
     TeamRecord,
 )
+from spyke.infrastructure.sources.concurrency import ConcurrencySnapshot
 
 console = Console()
 IMPORT_STEPS = (
@@ -61,6 +75,7 @@ IMPORT_STEPS = (
     ("competitions", "Compétitions FFVB", "compétitions"),
     ("matches", "Matchs FFVB", "matchs"),
     ("teams", "Équipes FFVB", "équipes"),
+    ("fdme", "FDME FFVB", "FDME"),
 )
 
 
@@ -99,11 +114,12 @@ class _RateColumn(ProgressColumn):
 
 @contextmanager
 def make_progress(output: Console) -> Generator[Progress, None, None]:
-    """Construit la présentation commune aux cinq étapes d'import."""
+    """Construit la présentation commune aux étapes d'import."""
     progress = Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
         BarColumn(bar_width=None),
+        MofNCompleteColumn(),
         TaskProgressColumn(),
         _RateColumn(),
         TimeElapsedColumn(),
@@ -180,13 +196,67 @@ class PipelineTimer:
         )
 
 
-def _run_stage[RecordList: Record](
+def render_calendar_summary(output: Console, results: list[CalendarDownloadResult]) -> None:
+    """Affiche le détail des statuts des exports CSV de ligues."""
+    if not results:
+        return
+    counts = Counter(r.status for r in results)
+    parts = [f"{status.value}: {count}" for status, count in counts.items() if count > 0]
+    if parts:
+        output.print(f"[dim]Calendriers CSV : {' · '.join(parts)}[/dim]")
+
+
+def render_fdme_summary(output: Console, summary: FdmeBatchSummary) -> None:
+    """Affiche le bilan détaillé du téléchargement massif des FDME."""
+    table = Table(box=box.SIMPLE_HEAVY, expand=True)
+    table.add_column("Métrique FDME", style="bold")
+    table.add_column("Valeur", justify="right")
+
+    counts = summary.counts
+    downloaded = counts.get(FdmeDownloadStatus.DOWNLOADED, 0)
+    already_present = counts.get(FdmeDownloadStatus.ALREADY_PRESENT, 0)
+    blank = counts.get(FdmeDownloadStatus.BLANK_TEMPLATE, 0)
+    not_found = counts.get(FdmeDownloadStatus.NOT_FOUND, 0)
+    errors = counts.get(FdmeDownloadStatus.ERROR, 0) + counts.get(FdmeDownloadStatus.INVALID, 0)
+    rate_limited = counts.get(FdmeDownloadStatus.RATE_LIMITED, 0)
+
+    table.add_row("Total de feuilles traitées", f"{len(summary.results):,}")
+    table.add_row("Téléchargées avec succès", f"[green]{downloaded:,}[/green]")
+    table.add_row("Déjà en archive (O(1))", f"{already_present:,}")
+    table.add_row("Feuilles vierges ignorées", f"{blank:,}")
+    table.add_row("Non trouvées (404)", f"{not_found:,}")
+    table.add_row("Erreurs réseau / validation", f"{errors:,}")
+    table.add_row("Limitation HTTP 429", f"{rate_limited:,}")
+    table.add_row("Volume téléchargé", f"{summary.total_bytes / (1024 * 1024):.2f} MiB")
+    table.add_row("Durée téléchargement FDME", format_duration(summary.wall_time))
+    if downloaded > 0 and summary.wall_time > 0:
+        table.add_row("Débit effectif", f"[bold green]{summary.throughput_rps:.2f} PDF/s[/bold green]")
+        table.add_row("Bande passante utile", f"{summary.throughput_mbps:.2f} MiB/s")
+
+    conc = summary.concurrency_stats
+    table.add_row(
+        "Concurrence (mode · min/moy/max)",
+        f"{str(conc.get('mode', '')).upper()} · "
+        f"{conc.get('min_observed', 0)} / {conc.get('mean_concurrency', 0)} / {conc.get('max_observed', 0)}",
+    )
+
+    output.print(
+        Panel(
+            table,
+            title="[bold cyan]⚡ Bilan Téléchargement FDME[/bold cyan]",
+            border_style="cyan",
+            box=box.ROUNDED,
+        )
+    )
+
+
+def _run_stage[RecordItem: Record](
     progress: Progress,
     overall_task_id: TaskID,
     label: str,
     unit: str,
-    operation: Callable[[], list[RecordList]],
-) -> tuple[list[RecordList], float]:
+    operation: Callable[[], list[RecordItem]],
+) -> tuple[list[RecordItem], float]:
     """Exécute une étape et laisse son état final visible dans la barre."""
     task_id = progress.add_task(f"[cyan]{label}[/cyan]", total=1)
     started_at = time.perf_counter()
@@ -205,6 +275,105 @@ def _run_stage[RecordList: Record](
     return records, time.perf_counter() - started_at
 
 
+def _run_calendar_stage(
+    progress: Progress,
+    overall_task_id: TaskID,
+    importer: CalendarImporter,
+    entities: list[EntityRecord],
+    seasons: list[Season],
+    *,
+    engine_name: str,
+    heavy_concurrency: int,
+    force: bool,
+) -> tuple[list[MatchRecord], float]:
+    total = max(1, len(entities) * len(seasons))
+    task_id = progress.add_task("[cyan]Matchs FFVB[/cyan]", total=total)
+    started_at = time.perf_counter()
+
+    def on_calendar_done(res: CalendarDownloadResult) -> None:
+        progress.advance(task_id)
+        progress.update(
+            task_id,
+            description=f"[cyan]Matchs FFVB[/cyan] · [dim]{res.season} {res.entity_code} ({res.status.value})[/dim]",
+        )
+
+    try:
+        matches = importer.get_matches(
+            entities,
+            seasons,
+            engine_name=engine_name,
+            heavy_concurrency=heavy_concurrency,
+            force=force,
+            on_progress=on_calendar_done,
+        )
+    except Exception:
+        progress.update(task_id, description="[red]✗ Matchs FFVB[/red]")
+        raise
+
+    progress.update(
+        task_id,
+        completed=total,
+        description=f"[green]✓ Matchs FFVB[/green] · {len(matches)} matchs",
+    )
+    progress.advance(overall_task_id)
+    return matches, time.perf_counter() - started_at
+
+
+def _run_fdme_stage(
+    progress: Progress,
+    overall_task_id: TaskID,
+    importer: FdmeImporter,
+    matches: list[MatchRecord],
+    *,
+    engine_name: str,
+    concurrency_mode: str,
+    concurrency: int,
+    force: bool,
+    limit: int | None,
+) -> FdmeBatchSummary:
+    tasks = importer.build_tasks(matches, limit=limit)
+    total = max(1, len(tasks))
+    task_id = progress.add_task("[cyan]FDME FFVB[/cyan]", total=total)
+
+    def on_fdme_progress(_res: FdmeDownloadResult) -> None:
+        progress.advance(task_id)
+
+    def on_telemetry(snap: ConcurrencySnapshot) -> None:
+        progress.update(
+            task_id,
+            description=(
+                f"[cyan]FDME FFVB[/cyan] [dim](C={snap.current_concurrency} | "
+                f"P50={snap.recent_p50_latency * 1000:.0f}ms | "
+                f"{snap.download_rate_per_sec:.1f} PDF/s)[/dim]"
+            ),
+        )
+
+    try:
+        summary = importer.download_fdmes(
+            matches,
+            engine_name=engine_name,
+            concurrency_mode=concurrency_mode,
+            concurrency=concurrency,
+            force=force,
+            limit=limit,
+            on_progress=on_fdme_progress,
+            on_telemetry=on_telemetry,
+        )
+    except Exception:
+        progress.update(task_id, description="[red]✗ FDME FFVB[/red]")
+        raise
+
+    downloaded = summary.counts.get(FdmeDownloadStatus.DOWNLOADED, 0)
+    cached = summary.counts.get(FdmeDownloadStatus.ALREADY_PRESENT, 0)
+    progress.update(
+        task_id,
+        completed=total,
+        description=f"[green]✓ FDME FFVB[/green] · {downloaded} téléchargées, {cached} en cache",
+    )
+    progress.advance(overall_task_id)
+    return summary
+
+
 def import_data(
     entities: EntityParam = [],  # noqa: B006 - Typer uses this as the repeatable option default.
     seasons: SeasonParam = [],  # noqa: B006 - Typer uses this as the repeatable option default.
@@ -214,13 +383,26 @@ def import_data(
     dry_run: DryRunParam = False,
     archive_mode: ArchiveModeParam = ArchiveMode.USE,
     verbose: VerboseParam = False,
+    engine: EngineParam = None,
+    concurrency_mode: ConcurrencyModeParam = None,
+    concurrency: ConcurrencyParam = None,
+    heavy_concurrency: HeavyConcurrencyParam = None,
+    skip_fdme: SkipFdmeParam = False,
 ) -> None:
-    """Récupère les référentiels FFVB sélectionnés et affiche leur progression."""
+    """Récupère les référentiels, calendriers CSV et FDME FFVB avec accélération parallèle."""
     from spyke.infrastructure.database.session import DatabaseSession
     from spyke.infrastructure.ffvb.client import FfvbClient
 
     selected_entity_codes = entities or []
     selected_seasons: list[Season] = resolve_seasons(seasons or [])
+    effective_engine = (engine or settings.ffvb_http_engine).lower()
+    effective_mode = (concurrency_mode.value if concurrency_mode else settings.ffvb_concurrency_mode).lower()
+    effective_concurrency = concurrency if concurrency is not None else settings.ffvb_fdme_concurrency
+    effective_heavy = (
+        heavy_concurrency if heavy_concurrency is not None else settings.ffvb_calendar_heavy_concurrency
+    )
+    steps_count = len(IMPORT_STEPS) - (1 if skip_fdme else 0)
+
     render_config_panel(
         console,
         selected_entity_codes,
@@ -231,14 +413,20 @@ def import_data(
         force=force,
         archive_mode=archive_mode,
         verbose=verbose,
+        engine=effective_engine,
+        concurrency_mode=effective_mode,
+        concurrency=effective_concurrency,
+        steps_count=steps_count,
     )
 
     timer = PipelineTimer()
-    ffvb_client = FfvbClient()
-    with DatabaseSession() as session:
+    calendar_results: list[CalendarDownloadResult] = []
+    fdme_summary: FdmeBatchSummary | None = None
+
+    with DatabaseSession() as session, FfvbClient(archive_mode=archive_mode) as ffvb_client:
         entities_importer = EntitiesImporter(session=session, client=ffvb_client)
         with make_progress(console) as progress:
-            overall_task_id = progress.add_task("[bold]Import FFVB[/bold]", total=len(IMPORT_STEPS))
+            overall_task_id = progress.add_task("[bold]Import FFVB[/bold]", total=steps_count)
             entity_records, duration = _run_stage(
                 progress,
                 overall_task_id,
@@ -271,14 +459,17 @@ def import_data(
             timer.record("Compétitions FFVB", duration, len(competitions), "compétitions")
 
             calendar_importer = CalendarImporter(session=session, client=ffvb_client)
-            matches: list[MatchRecord]
-            matches, duration = _run_stage(
+            matches, duration = _run_calendar_stage(
                 progress,
                 overall_task_id,
-                "Matchs FFVB",
-                "matchs",
-                lambda: calendar_importer.get_matches(entity_records, selected_seasons),
+                calendar_importer,
+                entity_records,
+                selected_seasons,
+                engine_name=effective_engine,
+                heavy_concurrency=effective_heavy,
+                force=force,
             )
+            calendar_results = getattr(calendar_importer, "last_results", [])
             timer.record("Matchs FFVB", duration, len(matches), "matchs")
 
             adressier_importer = AdressierImporter(session=session, client=ffvb_client)
@@ -292,12 +483,25 @@ def import_data(
             )
             timer.record("Équipes FFVB", duration, len(teams), "équipes")
 
-            fdme_importer = FdmeImporter(session=session, client=ffvb_client)
-            fdme_records: list[FdmeRecord]
-            fdme_records = fdme_importer.get_fdme(matches)
-            timer.record("FDME FFVB", duration, len(fdme_records), "fdme")
+            if not skip_fdme:
+                fdme_importer = FdmeImporter(session=session, client=ffvb_client)
+                fdme_summary = _run_fdme_stage(
+                    progress,
+                    overall_task_id,
+                    fdme_importer,
+                    matches,
+                    engine_name=effective_engine,
+                    concurrency_mode=effective_mode,
+                    concurrency=effective_concurrency,
+                    force=force,
+                    limit=limit,
+                )
+                timer.record("FDME FFVB", fdme_summary.wall_time, len(fdme_summary.results), "FDME")
 
     timer.render_summary(console)
+    render_calendar_summary(console, calendar_results)
+    if fdme_summary is not None:
+        render_fdme_summary(console, fdme_summary)
 
 
 def _fetch_entities(
@@ -324,6 +528,10 @@ def render_config_panel(
     force: bool,
     archive_mode: ArchiveMode,
     verbose: bool,
+    engine: str = "pycurl",
+    concurrency_mode: str = "aimd",
+    concurrency: int = 16,
+    steps_count: int = len(IMPORT_STEPS),
 ) -> None:
     """Affiche la configuration effective avant de lancer le pipeline."""
     config_grid = Table.grid(padding=(0, 2))
@@ -344,12 +552,18 @@ def render_config_panel(
         "Archive :",
         f"[cyan]{archive_mode.value}[/cyan]",
     )
+    config_grid.add_row(
+        "Moteur HTTP :",
+        f"[cyan]{engine.upper()} ({concurrency_mode.upper()}, max={concurrency})[/cyan]",
+        "Étapes :",
+        f"[cyan]{steps_count}[/cyan]",
+    )
     options = [name for name, enabled in (("dry-run", dry_run), ("force", force), ("verbose", verbose)) if enabled]
     config_grid.add_row(
         "Options :",
         f"[dim]{', '.join(options) or 'défaut'}[/dim]",
-        "Étapes :",
-        f"[cyan]{len(IMPORT_STEPS)}[/cyan]",
+        "",
+        "",
     )
     output.print(
         Panel(

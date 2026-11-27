@@ -132,9 +132,18 @@ class SourceHttpClient:
     def close(self) -> None:
         self._client.close()
 
-    def fetch(self, path: str, *, params: ParameterMapping | None = None) -> HttpDocument:
+    def fetch(
+        self,
+        path: str,
+        *,
+        params: ParameterMapping | None = None,
+        timeout: float | None = None,
+    ) -> HttpDocument:
         """Fetch a document, retrying transport and transient HTTP failures."""
-        return self._request("GET", path, params=params)
+        kwargs: dict[str, Any] = {}
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        return self._request("GET", path, params=params, **kwargs)
 
     def post(
         self,
