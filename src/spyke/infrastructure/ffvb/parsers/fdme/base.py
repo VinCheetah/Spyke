@@ -1,4 +1,5 @@
 from typing import Any
+
 import pymupdf
 
 from spyke.infrastructure.ffvb.dto import FdmeRecord
@@ -18,8 +19,50 @@ class FdmeParser(HttpDocumentParser[FdmeRecord]):
         self.extract_header(content)
 
     def extract_header(self, content: pymupdf.Page) -> dict[str, Any]:
-        print(len(content.get_text("blocks")))
-        print("\n".join(block[4].replace("\n", " [] ") for block in content.get_text("blocks")))
+        uncommon_blocks = [block[4] for block in content.get_text("blocks") if block[4].strip() not in self.common_blocks()]
+        print(f"Uncommon blocks: {len(uncommon_blocks)}\n\n{uncommon_blocks}")
+        print(f"Commons_block")
+        return {"uncommon_blocks": uncommon_blocks}
+
+    def common_blocks(self) -> set[str]:
+        common_blocks = [
+            "REMARQUES\n",
+            "EQU.A\nEQU.B\n",
+            "2\n",
+            "T\nT\n",
+            "Tours au service\n",
+            "5\n",
+            "1\n1\n2\n2\n3\n3\n4\n4\n5\n5\n6\n6\n7\n7\n8\n8\n9\n9\n10\n10\n",
+            "SANCTIONS\n",
+            "4\n",
+            "21\n22\n23\n24\n25\n",
+            "Arbitres\nNOM Prénom\nLigue\nLicence\nSignature\n",
+            "Capitaine\n",
+            "LIBEROS\n",
+            "Ligue AUVERGNE-RHÔNE-ALPES\n",
+            "1\n",
+            "S\nE\nT\n",
+            "I\nII\nIII\nIV\nV\nVI\n",
+            "3\n",
+            "Lignes\n",
+            "SIGNATURES\n",
+            "Capitaines\n",
+            "OFFICIELS\n",
+            "Ordre de Service\nFormation de Départ\n",
+            "Joueur N°\n",
+            "Score\n",
+            "Juges\n",
+            "Remplaçants\n",
+            "APPROBATION\n",
+            "A\nP\nE\nD\nA/B Set\nScore\n",
+            "N°\nNom Prénom\nLicence\nN°\nNom Prénom\nLicence\n",
+            "Entraineur\n",
+            "Début: \n",
+            "Fin: \n",
+            "DEMANDE NON FONDEE\n",
+            "1\n5\n2\n6\n3\n7\n4\n8\n",
+        ]
+        return set(common_blocks)
 
     def parse(
         self,

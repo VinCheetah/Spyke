@@ -1,9 +1,8 @@
 import logging
-from select import select
 
-from spyke.application.imports.base import BaseImporter, ImportSummary
+from spyke.application.imports.base import BaseImporter
 from spyke.domain.entities.organisation import Season
-from spyke.infrastructure.database.models.models import CompetitionModel, MatchModel
+from spyke.infrastructure.database.models.models import MatchModel
 from spyke.infrastructure.ffvb.dto import EntityRecord, MatchRecord
 from spyke.infrastructure.ffvb.parsers.calendar import CalendarParser
 

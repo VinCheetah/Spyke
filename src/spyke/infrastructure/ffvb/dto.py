@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from spyke.domain.entities.organisation import Season
-from spyke.domain.enums import Category, Echelon, Gender, RoleReferee
+from spyke.domain.enums import Echelon, RoleReferee
 
 
 class Record:

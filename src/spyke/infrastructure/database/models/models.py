@@ -4,10 +4,10 @@ The database model deliberately uses English names.  French names belong to
 the FFVB import boundary and should not leak into the persistence layer.
 """
 
-from datetime import UTC, date, datetime
-from typing import Any, Optional
+from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import BigInteger, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -36,13 +36,13 @@ class EntityFfvbDB(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(20), unique=True, index=True)  # "ABCCS", "LIRA"
     name: Mapped[str] = mapped_column(String(200))
-    code_number: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # "13", "09", "075"
-    category: Mapped[Optional[Category]] = mapped_column(SAEnum(Category), nullable=False)
-    phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
-    email: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
-    website: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
-    address: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    president: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    code_number: Mapped[str | None] = mapped_column(String(10), nullable=True)  # "13", "09", "075"
+    category: Mapped[Category | None] = mapped_column(SAEnum(Category), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    website: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    address: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    president: Mapped[str | None] = mapped_column(String(200), nullable=True)
     related_entities_list: Mapped[list[str]] = mapped_column(JsonValue, nullable=True)  # List of related entity codes
 
 

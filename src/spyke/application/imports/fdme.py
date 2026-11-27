@@ -1,7 +1,7 @@
 from spyke.application.imports.base import BaseImporter
 from spyke.domain.match import MatchModel
-from spyke.infrastructure.ffvb.parsers.fdme.base import FdmeParser
 from spyke.infrastructure.ffvb.dto import FdmeRecord, MatchRecord
+from spyke.infrastructure.ffvb.parsers.fdme.base import FdmeParser
 from spyke.infrastructure.sources.http import HttpDocument
 
 
@@ -18,6 +18,4 @@ class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
             )
         for document in fdme_documents:
             fdme_records.append(parser.parse_record(document))
-            print("Finished")
-            break
-        return fdme_records
+        return fdme_records, fdme_documents

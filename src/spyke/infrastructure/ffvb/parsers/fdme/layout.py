@@ -8,9 +8,9 @@ correspondant aux emplacements physiques réels sur la feuille de match A4 Paysa
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional, Dict, List, Any
+from typing import Any
 
 
 @dataclass
@@ -61,10 +61,10 @@ class ParserLayoutConfig:
     page_height: float = 595.28
 
     # Zones de recherche rectangulaires (ROIs) précises
-    bboxes: Dict[str, LayoutRegion] = field(default_factory=dict)
+    bboxes: dict[str, LayoutRegion] = field(default_factory=dict)
 
     # Bornes de colonnes (points X)
-    main_cols: List[float] = field(
+    main_cols: list[float] = field(
         default_factory=lambda: [
             10.0,
             25.0,
@@ -89,7 +89,7 @@ class ParserLayoutConfig:
             410.0,
         ]
     )
-    sec_cols: List[float] = field(
+    sec_cols: list[float] = field(
         default_factory=lambda: [
             405.0,
             420.0,
@@ -113,10 +113,10 @@ class ParserLayoutConfig:
             775.0,
         ]
     )
-    res_cols: List[float] = field(
+    res_cols: list[float] = field(
         default_factory=lambda: [415.0, 430.0, 445.0, 460.0, 475.0, 490.0, 505.0, 520.0, 535.0, 550.0, 570.0]
     )
-    sig_cols: List[float] = field(default_factory=lambda: [570.0, 700.0, 835.0])
+    sig_cols: list[float] = field(default_factory=lambda: [570.0, 700.0, 835.0])
 
     # Paramètres d'alignement et seuils
     x_split: float = 700.0
@@ -127,7 +127,7 @@ class ParserLayoutConfig:
             self.bboxes = self._default_regions()
 
     @staticmethod
-    def _default_regions() -> Dict[str, Any]:
+    def _default_regions() -> dict[str, Any]:
         """Zones géométriques de recherche réelles extraites de parser-preset-update-new-new.json."""
         # Suppress all names and descriptions
         return {
@@ -1058,7 +1058,7 @@ class ParserLayoutConfig:
             ),
         }
 
-    def get_region(self, name: str) -> Optional[LayoutRegion]:
+    def get_region(self, name: str) -> LayoutRegion | None:
         """Retourne la zone demandée avec fallback automatique d'alias pour les legacy parsers."""
         if name in self.bboxes:
             return self.bboxes[name]

@@ -1,4 +1,4 @@
-from typing import Generic, TypeVar
+from typing import TypeVar
 
 from spyke.infrastructure.ffvb.dto import Record
 

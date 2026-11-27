@@ -1,7 +1,7 @@
+from spyke.application.imports.referentials import ReferentialImporter
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from spyke.application.imports.referentials import ReferentialImporter
 from spyke.domain.enums import Category, Division, Echelon, Gender
 from spyke.infrastructure.database.base import Base
 from spyke.infrastructure.database.models.models import (

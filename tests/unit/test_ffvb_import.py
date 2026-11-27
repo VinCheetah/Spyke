@@ -3,10 +3,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from spyke.application.imports.ffvb import FfvbReferentialImport
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from spyke.application.imports.ffvb import FfvbReferentialImport
 from spyke.infrastructure.database.base import Base
 from spyke.infrastructure.database.models.models import ImportRunModel, SourceDocumentModel
 from spyke.infrastructure.ffvb.client import FfvbClient
