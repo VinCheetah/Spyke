@@ -177,6 +177,7 @@ def test_import_data_propagates_archive_mode_and_options(monkeypatch: pytest.Mon
     assert "adressier_kwargs" in captured
 
     rendered = output.getvalue()
+    assert "FFVB" not in rendered
     assert "Bilan de l'importation" in rendered
     assert "Bilan Téléchargement FDME" in rendered
     assert "Calendriers CSV" in rendered
@@ -188,7 +189,7 @@ def test_live_stage_tracker_tracks_counters_and_telemetry() -> None:
     output = StringIO()
     con = Console(file=output, width=120)
     with import_cmd.make_progress(con) as progress:
-        task_id = progress.add_task("[cyan]Clubs FFVB[/cyan]", total=3, detail="")
+        task_id = progress.add_task("[cyan]Clubs[/cyan]", total=3, detail="")
         tracker = import_cmd.LiveStageTracker(progress=progress, task_id=task_id, total=3)
         task = DocumentTask(
             key_id="0690001",
@@ -213,13 +214,36 @@ def test_live_stage_tracker_tracks_counters_and_telemetry() -> None:
                 error_count=1,
             )
         )
-        tracker.finish("Clubs FFVB", "[bold]2[/bold] clubs")
 
         rich_task = progress.tasks[0]
+        live_detail = str(rich_task.fields["detail"])
+        assert "C=12" in live_detail
+        assert "P50=200ms" in live_detail
+        assert "maj:1" in live_detail
+        assert "cache:1" in live_detail
+        assert "err:1" in live_detail
+
+        tracker.finish("Clubs", "[bold]2[/bold] clubs")
+
         assert rich_task.completed == 3
-        detail = str(rich_task.fields["detail"])
-        assert "C=12" in detail
-        assert "P50=200ms" in detail
-        assert "maj:1" in detail
-        assert "cache:1" in detail
-        assert "err:1" in detail
+        assert rich_task.finished is True
+        finished_detail = str(rich_task.fields["detail"])
+        assert "C=12" not in finished_detail
+        assert "P50=200ms" not in finished_detail
+        assert "25.0/s" not in finished_detail
+        assert "2[/bold] clubs" in finished_detail
+        assert "maj:1" in finished_detail
+        assert "cache:1" in finished_detail
+        assert "err:1" in finished_detail
+
+        from rich.progress import ProgressColumn
+        from rich.text import Text
+
+        rate_col = progress.columns[5]
+        rem_col = progress.columns[7]
+        assert isinstance(rate_col, ProgressColumn)
+        assert isinstance(rem_col, ProgressColumn)
+        rate_text = rate_col.render(rich_task)
+        rem_text = rem_col.render(rich_task)
+        assert isinstance(rate_text, Text) and rate_text.plain == ""
+        assert isinstance(rem_text, Text) and rem_text.plain == ""

@@ -4,6 +4,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from spyke.config import settings
 from spyke.infrastructure.database import models  # noqa: F401
 from spyke.infrastructure.database.base import Base
 
@@ -11,8 +12,8 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-if os.getenv("SPYKE_DATABASE_URL"):
-    config.set_main_option("sqlalchemy.url", os.environ["SPYKE_DATABASE_URL"].replace("%", "%%"))
+target_url = os.getenv("SPYKE_DATABASE_URL") or settings.database_url
+config.set_main_option("sqlalchemy.url", target_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

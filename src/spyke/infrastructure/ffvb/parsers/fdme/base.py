@@ -7,7 +7,7 @@ from pathlib import Path
 import pymupdf
 
 from spyke.domain.entities.organisation import Season
-from spyke.infrastructure.ffvb.dto import FdmeRecord
+from spyke.infrastructure.ffvb.dto import FdmeRecord, PoolHeaderRecord
 from spyke.infrastructure.ffvb.parsers.base import HttpDocumentParser
 from spyke.infrastructure.ffvb.parsers.fdme.extractors import (
     ResultsData,
@@ -36,15 +36,15 @@ def _compute_played_and_forfeit(
     played = has_non_zero_score or sets_count > 0
     is_forfeit = False
     if played:
-        is_forfeit = (
-            (sets_count == 0 and has_non_zero_score)
-            or (res.total_duration_minutes == 0 and res.duration in (None, "0h0", "0h00"))
-            or any(
-                s.duration_minutes == 0
+        if sets_count == 0 and has_non_zero_score:
+            is_forfeit = True
+        elif res.sets_summary:
+            all_shutout = all(
+                (s.duration_minutes or 0) == 0
                 and ((s.points_a == 25 and s.points_b == 0) or (s.points_a == 0 and s.points_b == 25))
                 for s in res.sets_summary.values()
             )
-        )
+            is_forfeit = all_shutout
 
     return played, is_forfeit
 
@@ -104,6 +104,11 @@ class FdmeParser(HttpDocumentParser[FdmeRecord]):
             raise ValueError(f"Expected a single-page FDME PDF document, got {len(doc)} pages")
 
         page = doc[0]
+        from spyke.infrastructure.lnv.escoresheet import LnvEscoresheetParser, is_lnv_escoresheet_page
+
+        if is_lnv_escoresheet_page(page):
+            return LnvEscoresheetParser().parse_page(page, entity=entity, season=season)
+
         tokens = extract_stream_tokens(doc, page)
 
         hdr = extract_header(tokens)
@@ -195,3 +200,36 @@ class FdmeParser(HttpDocumentParser[FdmeRecord]):
             sanctions=res.sanctions,
             remarks=res.remarks,
         )
+
+    def parse_pool_header_bytes(
+        self,
+        data: bytes,
+        *,
+        season_code: str,
+        entity_code: str,
+        pool_code: str,
+    ) -> PoolHeaderRecord | None:
+        """Extract only competition name, age category, and gender from a 3-char blank FDME PDF."""
+        doc = pymupdf.open(stream=data, filetype="pdf")
+        try:
+            if len(doc) != 1:
+                return None
+            tokens = extract_stream_tokens(doc, doc[0])
+            hdr = extract_header(tokens)
+            comp_name = hdr.competition_name if hdr.competition_name and hdr.competition_name != "-" else None
+            if not comp_name and not hdr.category and not hdr.gender:
+                return None
+            # An unconfigured pool placeholder returns competition_name='-' and category=None
+            if comp_name is None and hdr.category is None:
+                return None
+            return PoolHeaderRecord(
+                season_code=season_code,
+                entity_code=entity_code,
+                pool_code=pool_code,
+                competition_name=comp_name,
+                category=hdr.category,
+                gender=hdr.gender,
+                competition_entity=hdr.competition_entity,
+            )
+        finally:
+            doc.close()

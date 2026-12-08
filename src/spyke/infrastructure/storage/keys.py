@@ -148,6 +148,49 @@ def build_archive_key(category: RawDataCategory, params: Mapping[str, Any] | Non
                 match_code=match_code,
             )
 
+        case RawDataCategory.LNV_STATS:
+            season = normalize_season_code(_require_param(resolved, "season"))
+            entity_code = _require_param(resolved, "entity_code")
+            competition = _require_param(resolved, "competition")
+            match_code = _require_param(resolved, "match_code")
+            key = "/".join(
+                (
+                    "lnv_stats",
+                    safe_component(season),
+                    safe_component(entity_code),
+                    safe_component(competition),
+                    safe_component(match_code),
+                )
+            )
+            return ArchiveKey(
+                key=key,
+                category=category,
+                season=season,
+                entity_code=entity_code,
+                competition_code=competition,
+                match_code=match_code,
+            )
+
+        case RawDataCategory.POOL_FDME:
+            season = normalize_season_code(_require_param(resolved, "season"))
+            entity_code = _require_param(resolved, "entity_code")
+            pool_code = _require_param(resolved, "pool_code")
+            key = "/".join(
+                (
+                    "pool_fdme",
+                    safe_component(season),
+                    safe_component(entity_code),
+                    safe_component(pool_code),
+                )
+            )
+            return ArchiveKey(
+                key=key,
+                category=category,
+                season=season,
+                entity_code=entity_code,
+                competition_code=pool_code,
+            )
+
 
 def resolve_extension(category: RawDataCategory, content_type: str | None) -> str:
     """Resolve the canonical payload file extension from MIME type and category."""
@@ -156,8 +199,10 @@ def resolve_extension(category: RawDataCategory, content_type: str | None) -> st
         ext = _MIME_EXTENSIONS.get(mime) or mimetypes.guess_extension(mime)
         if ext:
             return ext
-    if category == RawDataCategory.FDME:
+    if category in (RawDataCategory.FDME, RawDataCategory.POOL_FDME):
         return ".pdf"
+    if category == RawDataCategory.LNV_STATS:
+        return ".json"
     if category in (RawDataCategory.CALENDAR, RawDataCategory.ADDRESSIER):
         return ".csv"
     return ".bin"

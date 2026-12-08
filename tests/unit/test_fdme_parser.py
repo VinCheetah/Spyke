@@ -29,6 +29,7 @@ SMAA002_PDF = ARCHIVE_DIR / "2026-2027/PTRA69/SMA/SMAA002.pdf"
 SMAA010_PDF = ARCHIVE_DIR / "2026-2027/PTRA69/SMA/SMAA010.pdf"
 CL1A015_PDF = ARCHIVE_DIR / "2026-2027/PTRA69/CL1/CL1A015.pdf"
 BM2A002_PDF = ARCHIVE_DIR / "2026-2027/PTRA69/BM2/BM2A002.pdf"
+CFFA002_PDF = ARCHIVE_DIR / "2025-2026/LIRA/CFF/CFFA002.pdf"
 
 
 def _make_fpdf_stream_pdf(text_ops: list[tuple[float, float, bytes]], *, pages: int = 1) -> bytes:
@@ -371,7 +372,7 @@ def test_archive_match_swapped_ab_and_substitutions() -> None:
     assert home.is_Left_team is True
     assert home.is_A_team is False
     assert home.captain_jersey == "02"
-    assert len(home.players) == 12
+    assert len(home.players) == 11
     assert len(home.liberos) == 2
     assert [(c.role, c.name, c.licence) for c in home.coaches] == [("EA", "TERVILLE ARTHUR", "1938392")]
 
@@ -379,14 +380,16 @@ def test_archive_match_swapped_ab_and_substitutions() -> None:
     assert away.is_Left_team is False
     assert away.is_A_team is True
     assert away.captain_jersey == "14"
-    assert len(away.players) == 10
+    assert len(away.players) == 9
     assert len(away.liberos) == 1
 
-    assert len(rec.referees) == 2
+    assert len(rec.referees) == 3
     assert rec.referees[0].role == RoleReferee.PREMIER
     assert rec.referees[0].name == "CAUCHY DEROCHE JOSEPH"
-    assert rec.referees[1].role == RoleReferee.MARQUEUR
-    assert rec.referees[1].name == "SAUNE BEAUHAIRE FAUSTINE"
+    assert rec.referees[1].role == RoleReferee.SECOND
+    assert rec.referees[1].name == "CHEZE PIERRE"
+    assert rec.referees[2].role == RoleReferee.MARQUEUR
+    assert rec.referees[2].name == "SAUNE BEAUHAIRE FAUSTINE"
 
     assert len(rec.sets) == 3
     s1 = rec.sets[0]
@@ -415,11 +418,14 @@ def test_archive_match_five_sets_court_switch() -> None:
     rec = FdmeParser().parse_file(SMAA010_PDF)
     assert len(rec.sets) == 5
     s5 = rec.sets[4]
-    assert s5.court_switch_score == (5, 8)
+    # SMAA010 has Team B on Left (Home, reached 8 first) and Team A on Right (Away, had 5).
+    assert s5.court_switch_score == (8, 5)
     assert s5.first_serving_side == Side.HOME
     assert s5.left_team_data is not None and s5.right_team_data is not None
     assert s5.left_team_data.points == 17
     assert s5.right_team_data.points == 15
+    assert s5.left_team_data.final_service_position == 4
+    assert s5.right_team_data.final_service_position == 4
     assert s5.left_team_data.services[1] == [1, 12]
     assert s5.left_team_data.services[4] == [8, 17]
     assert len(s5.left_team_data.timeouts) == 1
@@ -428,7 +434,7 @@ def test_archive_match_five_sets_court_switch() -> None:
 
 @pytest.mark.skipif(not (CL1A015_PDF.exists() and BM2A002_PDF.exists()), reason="Local FDME archive not present")
 def test_archive_loisir_set5_and_forfeit() -> None:
-    """Verify Loisir 5-set match without formations and forfeit detection."""
+    """Verify Loisir 5-set match, 0h0 non-forfeit score entry, and real 25-0 forfeit detection."""
     parser = FdmeParser()
     loisir = parser.parse_file(CL1A015_PDF)
     assert loisir.played is True
@@ -439,6 +445,13 @@ def test_archive_loisir_set5_and_forfeit() -> None:
     assert loisir.sets[0].left_team_data is not None
     assert loisir.sets[0].left_team_data.services == {1: [25]}
 
-    forfeit = parser.parse_file(BM2A002_PDF)
-    assert forfeit.played is True
-    assert forfeit.forfeit is True
+    # BM2A002 has real played sets (16-25, 18-25) with missing clock times (0h0), so NOT a forfeit.
+    manual_entry = parser.parse_file(BM2A002_PDF)
+    assert manual_entry.played is True
+    assert manual_entry.forfeit is False
+    assert manual_entry.winner == "MEYZIEU F"
+
+    if CFFA002_PDF.exists():
+        forfeit = parser.parse_file(CFFA002_PDF)
+        assert forfeit.played is True
+        assert forfeit.forfeit is True

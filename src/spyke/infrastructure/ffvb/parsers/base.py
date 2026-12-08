@@ -118,15 +118,31 @@ class HttpDocumentParser(BaseParser[T_RecordType]):
 
     @staticmethod
     def get_soup(document: HttpDocument) -> Any:
-        """Convert an HTTP document to a BeautifulSoup object.
+        """Convert an HTTP document to a BeautifulSoup object with accurate French FFVB encoding.
 
-        Args:
-            document (HttpDocument): The HTTP document to convert.
-
-        Returns:
-            BeautifulSoup: A BeautifulSoup object representing the parsed HTML.
+        FFVB pages are predominantly Windows-1252 / ISO-8859-1 and frequently omit
+        ``<meta charset>``.  Passing raw bytes directly to ``BeautifulSoup`` can
+        cause ``charset-normalizer`` to guess Central European ``cp1250`` (turning
+        ``è`` into ``č``).  We therefore honor explicit UTF-8 metadata/BOM or valid
+        UTF-8 first, and otherwise decode explicitly as ``cp1252``.
         """
-        return BeautifulSoup(document.body, "lxml")
+        raw = document.body
+        ctype = (document.content_type or "").lower()
+        head = raw[:1500].decode("ascii", errors="ignore").lower()
+        if "utf-8" in ctype or "utf8" in ctype or "utf-8" in head or "utf8" in head or raw.startswith(b"\xef\xbb\xbf"):
+            text = raw.decode("utf-8-sig", errors="replace")
+        else:
+            try:
+                # Only treat as UTF-8 if it is strictly valid AND contains non-ASCII UTF-8 sequences
+                # when no cp1252 meta charset is declared.
+                if "windows-1252" not in head and "iso-8859-1" not in head:
+                    decoded_utf8 = raw.decode("utf-8")
+                    text = decoded_utf8
+                else:
+                    text = raw.decode("cp1252", errors="replace")
+            except UnicodeDecodeError:
+                text = raw.decode("cp1252", errors="replace")
+        return BeautifulSoup(text, "lxml")
 
     def find_heading(self, soup: BeautifulSoup | Tag, title: str) -> Tag:
         """Find a unique section heading cell by its visible text."""

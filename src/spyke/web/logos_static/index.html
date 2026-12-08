@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spyke Logos Studio — Vérification dédiée</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230B192C'/%3E%3Cpath d='M32 10l18 7v13c0 11.5-7.5 19.5-18 24C21.5 49.5 14 41.5 14 30V17l18-7z' fill='%23DC4A23' stroke='%23FFFDF8' stroke-width='2.5'/%3E%3Cpath d='M24 32l6 6 11-12' stroke='%23FFFDF8' stroke-width='4' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="studio-root" class="studio-shell">
+    <header class="studio-header">
+      <div class="studio-brand">
+        <span class="studio-brand-mark" aria-hidden="true">✓</span>
+        <div>
+          <strong>SPYKE · Studio Logos</strong>
+          <small>Interface dédiée à la vérification &amp; curation des blasons FFVB</small>
+        </div>
+      </div>
+
+      <div class="studio-header-actions">
+        <div class="bg-toggle-group" role="group" aria-label="Fond d'aperçu">
+          <span class="muted-label">Fond :</span>
+          <button type="button" class="btn btn-sm" data-bg="checker">Damier</button>
+          <button type="button" class="btn btn-sm" data-bg="light">Clair</button>
+          <button type="button" class="btn btn-sm" data-bg="dark">Sombre</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="btn-open-tester" title="Tester l'extraction en direct">🔍 Test en direct</button>
+        <button type="button" class="btn btn-primary" id="btn-enter-fullscreen" title="Mode plein écran (F)">⛶ Vérification plein écran (F)</button>
+      </div>
+    </header>
+
+    <section id="kpi-strip" class="kpi-strip"></section>
+
+    <nav id="status-tabs" class="status-tabs" aria-label="Filtre rapide par statut"></nav>
+
+    <form id="filter-bar" class="filter-bar">
+      <div class="filter-field">
+        <label for="f-league">Ligue</label>
+        <select id="f-league" name="league_id"><option value="">Toutes les ligues</option></select>
+      </div>
+      <div class="filter-field">
+        <label for="f-dept">Département</label>
+        <select id="f-dept" name="department"><option value="">Tous les départements</option></select>
+      </div>
+      <div class="filter-field">
+        <label for="f-confidence">Confiance auto</label>
+        <select id="f-confidence" name="confidence">
+          <option value="">Toutes</option>
+          <option value="HIGH">Haute (≥ 94%)</option>
+          <option value="MEDIUM">Moyenne (88–93%)</option>
+          <option value="LOW">Incertaine (&lt; 88%)</option>
+          <option value="NONE">Sans score</option>
+        </select>
+      </div>
+      <div class="filter-field">
+        <label for="f-source">Source</label>
+        <select id="f-source" name="source">
+          <option value="">Toutes</option>
+          <option value="volleybox">Volleybox</option>
+          <option value="website">Site officiel</option>
+          <option value="manual">Manuel</option>
+          <option value="none">Aucune</option>
+        </select>
+      </div>
+      <div class="filter-field">
+        <label for="f-echelon">Échelon</label>
+        <select id="f-echelon" name="echelon">
+          <option value="">Tous</option>
+          <option value="NATIONAL">National / Pro</option>
+          <option value="REGIONAL">Régional</option>
+          <option value="DEPARTEMENTAL">Départemental</option>
+          <option value="SANS_COMPETITION">Sans compétition</option>
+        </select>
+      </div>
+      <div class="filter-field">
+        <label for="f-quality">Qualité image</label>
+        <select id="f-quality" name="quality">
+          <option value="">Toutes</option>
+          <option value="low_res">Basse résolution (&lt;96px)</option>
+          <option value="opaque">Fond opaque</option>
+          <option value="banner">Ratio bannière</option>
+        </select>
+      </div>
+      <div class="filter-field">
+        <label for="f-sort">Trier par</label>
+        <select id="f-sort" name="sort_by">
+          <option value="priority">Priorité de vérification</option>
+          <option value="league">Ligue</option>
+          <option value="department">Département</option>
+          <option value="confidence">Confiance</option>
+          <option value="echelon">Échelon</option>
+          <option value="name">Nom du club</option>
+        </select>
+      </div>
+      <div class="filter-field narrow">
+        <label for="f-dir">Ordre</label>
+        <select id="f-dir" name="sort_dir">
+          <option value="asc">Croissant</option>
+          <option value="desc">Décroissant</option>
+        </select>
+      </div>
+      <div class="filter-field wide">
+        <label for="f-q">Recherche</label>
+        <input type="search" id="f-q" name="q" placeholder="Nom, ville, code FFVB, ligue..." />
+      </div>
+      <div class="filter-actions">
+        <button type="submit" class="btn btn-primary">Appliquer</button>
+        <button type="button" class="btn" id="btn-reset-filters">Réinitialiser</button>
+      </div>
+    </form>
+
+    <div class="shortcuts-strip">
+      <span>Raccourcis :</span>
+      <span><kbd>F</kbd> Plein écran</span>
+      <span><kbd>V</kbd> Validé</span>
+      <span><kbd>A</kbd> Accepté · Améliorable</span>
+      <span><kbd>D</kbd> Incertain</span>
+      <span><kbd>X</kbd> Rejeter</span>
+      <span><kbd>1</kbd>–<kbd>8</kbd> Candidat</span>
+      <span><kbd>B</kbd> Fond</span>
+      <span><kbd>T</kbd> Effacer/Restaurer fond</span>
+      <span><kbd>R</kbd> Re-tester</span>
+      <span><kbd>↑</kbd><kbd>↓</kbd> / <kbd>←</kbd><kbd>→</kbd> Naviguer</span>
+    </div>
+
+    <main id="queue-list" class="queue-list"></main>
+    <footer id="pagination-bar" class="pagination-bar"></footer>
+  </div>
+
+  <!-- Fullscreen Focus Overlay -->
+  <div id="fullscreen-overlay" class="fs-overlay hidden" role="dialog" aria-modal="true" aria-label="Vérification plein écran des logos"></div>
+
+  <!-- Live Test Drawer Modal -->
+  <div id="tester-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Test d'extraction en direct">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2>Testeur d'extraction en direct</h2>
+          <p>Inspectez les candidats Volleybox &amp; site officiel sans modifier la base de données.</p>
+        </div>
+        <button type="button" class="btn btn-sm" id="btn-close-tester">✕ Fermer</button>
+      </div>
+      <form id="tester-form" class="tester-form">
+        <input type="search" id="tester-input" placeholder="Nom du club, ville, ID ou code FFVB (ex: Cannes, ACBB, 0061234)..." required />
+        <label class="checkbox-label">
+          <input type="checkbox" id="tester-live" checked /> Interroger le site web en direct
+        </label>
+        <button type="submit" class="btn btn-primary">Analyser</button>
+      </form>
+      <div id="tester-results" class="tester-results"></div>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -19,6 +19,7 @@ from sqlalchemy import ColumnElement, func, select
 
 from spyke.config import settings
 from spyke.domain.enums import RawDataCategory
+from spyke.infrastructure.database.session import chunked
 from spyke.infrastructure.ffvb.validators import is_file_valid_pdf
 from spyke.infrastructure.sources.http import HttpDocument
 from spyke.infrastructure.storage.database import ArchiveDatabase
@@ -347,10 +348,7 @@ class ArchiveService:
 
         old_path_to_remove: Path | None = None
         unchanged_on_disk = (
-            cached is not None
-            and cached.sha256 == sha256
-            and cached.file_path == relative_path
-            and body_path.is_file()
+            cached is not None and cached.sha256 == sha256 and cached.file_path == relative_path and body_path.is_file()
         )
 
         if not unchanged_on_disk:
@@ -470,6 +468,38 @@ class ArchiveService:
 
         with self._cache_lock:
             self._archived_cache.pop(key_info.key, None)
+
+    def is_fresh(
+        self,
+        *,
+        category: RawDataCategory,
+        params: Mapping[str, Any],
+        ttl_seconds: float,
+    ) -> bool:
+        """Return ``True`` if an archived entry exists and was fetched less than ``ttl_seconds`` ago."""
+        if ttl_seconds <= 0:
+            return False
+        entry = self.get_entry(category=category, params=params)
+        if entry is None or entry.status != ArchiveStatus.ARCHIVED or not entry.file_path:
+            return False
+        fetched_at = entry.fetched_at or entry.updated_at
+        if fetched_at.tzinfo is None:
+            fetched_at = fetched_at.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - fetched_at).total_seconds() < ttl_seconds
+
+    def touch_fetched(
+        self,
+        *,
+        category: RawDataCategory,
+        params: Mapping[str, Any],
+    ) -> None:
+        """Refresh ``fetched_at`` on an archived entry after confirming unchanged remote content."""
+        key = self.build_key(category, params)
+        now = datetime.now(UTC)
+        with self.db.begin() as session:
+            entry = session.scalar(select(ArchiveEntryModel).where(ArchiveEntryModel.key == key))
+            if entry is not None:
+                entry.fetched_at = now
 
     def load(self, *, category: RawDataCategory, params: Mapping[str, Any]) -> HttpDocument | None:
         """Load an archived ``HttpDocument`` from ``archive.db`` and disk."""
@@ -714,9 +744,7 @@ class ArchiveService:
 
         with self.db.begin() as session:
             # Chunk deletes to stay well below SQLite's bind parameter limit
-            chunk_size = 500
-            for i in range(0, len(keys_to_delete), chunk_size):
-                chunk = keys_to_delete[i : i + chunk_size]
+            for chunk in chunked(keys_to_delete):
                 for row in session.scalars(select(ArchiveEntryModel).where(ArchiveEntryModel.key.in_(chunk))).all():
                     session.delete(row)
 
@@ -746,10 +774,10 @@ class ArchiveService:
         normalized_keys = [k.strip().strip("/") for k in keys if k.strip()]
         if not normalized_keys:
             return ArchiveDeleteResult(0, 0, 0, 0, dry_run)
+        entries: list[ArchiveEntryModel] = []
         with self.db.session() as session:
-            entries = list(
-                session.scalars(select(ArchiveEntryModel).where(ArchiveEntryModel.key.in_(normalized_keys))).all()
-            )
+            for chunk in chunked(normalized_keys):
+                entries.extend(session.scalars(select(ArchiveEntryModel).where(ArchiveEntryModel.key.in_(chunk))).all())
         return self._delete_entries(entries, delete_files=delete_files, dry_run=dry_run)
 
     def delete_where(

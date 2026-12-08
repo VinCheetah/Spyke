@@ -5,6 +5,17 @@ from collections.abc import Callable
 
 from sqlalchemy import select
 
+from spyke.application.cleaning import (
+    clean_club_code,
+    clean_colors,
+    clean_email,
+    clean_person_name,
+    clean_phones,
+    clean_text,
+    clean_website,
+    parse_french_address,
+)
+from spyke.application.imports.address_store import find_or_create_address
 from spyke.application.imports.base import BaseImporter, ImportSummary, run_async
 from spyke.domain.enums import RawDataCategory
 from spyke.infrastructure.database.models.models import ClubModel, EntityModel
@@ -156,6 +167,7 @@ class ClubsImporter(BaseImporter[ClubRecord, ClubModel]):
             else:
                 self._update(model, record)
                 updated += 1
+        self.session.flush()
         return ImportSummary(len(records), created, updated)
 
     def find_or_create(self, record: ClubRecord) -> tuple[ClubModel, bool]:
@@ -164,41 +176,59 @@ class ClubsImporter(BaseImporter[ClubRecord, ClubModel]):
         if model is not None:
             return model, False
 
+        dept_hint = code[1:3] if code.startswith("0") else code[:2]
+        parsed_addr = parse_french_address(record.headquarters_address, department_hint=dept_hint)
+        addr_id: int | None = None
+        if parsed_addr is not None:
+            addr_id = find_or_create_address(self.session, parsed_addr).id
+
+        phones = clean_phones(record.phone_numbers)
         model = ClubModel(
             code_ffvb=code,
-            name=record.name,
-            city=record.city,
-            department=record.department,
-            entity_id=self._entity_id(record.entity_code_ffvb),
-            email=record.email,
-            website=record.website,
-            phone_number=record.phone_number,
-            headquarters_address=record.headquarters_address,
-            colors=record.colors or [],
+            name=clean_text(record.name) or f"CLUB {code}",
+            city=parsed_addr.city if parsed_addr else None,
+            department=(parsed_addr.department if parsed_addr else None) or code[1:3],
+            league_id=self._entity_id_by_num(record.league_code),
+            committee_id=self._entity_id_by_num(record.committee_code),
+            address_id=addr_id,
+            email=clean_email(record.email),
+            website=clean_website(record.website),
+            phone=phones[0] if phones else None,
+            phones=phones,
+            correspondent=clean_person_name(record.correspondant),
+            colors=clean_colors(record.colors),
         )
         self.session.add(model)
         self.session.flush()
         return model, True
 
     def _update(self, model: ClubModel, record: ClubRecord) -> None:
-        model.name = record.name
-        model.city = record.city
-        model.department = record.department
-        model.entity_id = self._entity_id(record.entity_code_ffvb)
-        model.email = record.email
-        model.website = record.website
-        model.phone_number = record.phone_number
-        model.headquarters_address = record.headquarters_address
-        if record.colors is not None:
-            model.colors = record.colors
+        dept_hint = model.code_ffvb[1:3] if model.code_ffvb.startswith("0") else model.code_ffvb[:2]
+        parsed_addr = parse_french_address(record.headquarters_address, department_hint=dept_hint)
+        phones = clean_phones(record.phone_numbers)
+        model.name = clean_text(record.name) or model.name
+        if parsed_addr is not None:
+            model.city = parsed_addr.city or model.city
+            model.department = parsed_addr.department or model.department
+        model.league_id = self._entity_id_by_num(record.league_code) or model.league_id
+        model.committee_id = self._entity_id_by_num(record.committee_code) or model.committee_id
+        model.email = clean_email(record.email) or model.email
+        model.website = clean_website(record.website) or model.website
+        if phones:
+            model.phone = phones[0]
+            model.phones = phones
+        model.correspondent = clean_person_name(record.correspondant) or model.correspondent
+        if cols := clean_colors(record.colors):
+            model.colors = cols
 
-    def _entity_id(self, code: str | None) -> int | None:
-        if code is None:
+    def _entity_id_by_num(self, num_ffvb: str | None) -> int | None:
+        if not num_ffvb:
             return None
-        return self.session.scalar(select(EntityModel.id).where(EntityModel.code_ffvb == code))
+        return self.session.scalar(select(EntityModel.id).where(EntityModel.num_ffvb == num_ffvb))
 
     @staticmethod
-    def _club_code(code: str) -> int:
-        if len(code) != 7 or not code.isdigit():
+    def _club_code(code: str) -> str:
+        cleaned = clean_club_code(code)
+        if cleaned is None:
             raise ValueError(f"Invalid FFVB club number: {code!r}")
-        return int(code)
+        return cleaned

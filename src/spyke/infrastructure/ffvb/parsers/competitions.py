@@ -40,9 +40,10 @@ class CompetitionParser(HttpDocumentParser[CompetitionRecord]):
                 if href is None:
                     logger.warning(f"Competition link not found in row: {row}")
                     continue
-                code = match.group(1) if (match := re.search(r"poule=([A-Z0-9]{3})", href)) else None
+                poule = match.group(1) if (match := re.search(r"poule=([A-Za-z0-9]{2,6})", href)) else None
                 tour = match.group(1) if (match := re.search(r"tour=([0-9]{2})", href)) else None
-                division = match.group(1) if (match := re.search(r"division=([A-Z0-9]{3})", href)) else None
+                division = match.group(1) if (match := re.search(r"division=([A-Za-z0-9]{2,6})", href)) else None
+                code = poule or division
                 if not competitions:
                     competitions.append(
                         CompetitionRecord(name="Unknown", entity_code=entity_code, season_start=season.start_year)

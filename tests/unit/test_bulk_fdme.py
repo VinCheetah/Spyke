@@ -134,6 +134,7 @@ def test_fdme_importer_respects_limit_and_returns_summary(tmp_path: Path) -> Non
             b_team="B",
             a_club_code="0000001",
             b_club_code="0000002",
+            score=("3", "1"),
         )
         for i in range(1, 5)
     ]
@@ -157,3 +158,111 @@ def test_fdme_importer_respects_limit_and_returns_summary(tmp_path: Path) -> Non
         assert len(summary.results) == 2
         assert summary.counts[FdmeDownloadStatus.DOWNLOADED] == 2
         assert importer.last_summary is summary
+
+
+def test_fdme_importer_skips_unplayed_future_exempt_and_double_forfeit_matches(tmp_path: Path) -> None:
+    requested_codes: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_codes.append(request.url.params["codmatch"])
+        return httpx.Response(200, content=VALID_PDF, headers={"content-type": "application/pdf"}, request=request)
+
+    transport = httpx.MockTransport(handler)
+    engine = create_engine("sqlite:///:memory:")
+    matches = [
+        # Played matches (should be downloaded)
+        MatchRecord(
+            code="CMRA001",
+            entity="LIRA",
+            season=Season(2025),
+            a_team="Team A",
+            b_team="Team B",
+            a_club_code="0000001",
+            b_club_code="0000002",
+            score=("3", "1"),
+        ),
+        MatchRecord(
+            code="CMRA002",
+            entity="LIRA",
+            season=Season(2025),
+            a_team="Team A",
+            b_team="Team C",
+            a_club_code="0000001",
+            b_club_code="0000003",
+            sets=[(25, 20), (25, 18), (25, 22)],
+        ),
+        MatchRecord(
+            code="CMRA003",
+            entity="LIRA",
+            season=Season(2025),
+            a_team="Team A",
+            b_team="Team D",
+            a_club_code="0000001",
+            b_club_code="0000004",
+            score=("3", "P"),
+        ),
+        # Unplayed / future / exempt / double forfeit (should be skipped)
+        MatchRecord(
+            code="CMRA004",
+            entity="LIRA",
+            season=Season(2025),
+            a_team="Team A",
+            b_team="Team E",
+            a_club_code="0000001",
+            b_club_code="0000005",
+            date="2027-02-15",
+            score=None,
+        ),
+        MatchRecord(
+            code="CMRA005",
+            entity="LIRA",
+            season=Season(2025),
+            a_team="Team A",
+            b_team="EXEMPT",
+            a_club_code="0000001",
+            b_club_code=None,
+            score=("3", "0"),
+        ),
+        MatchRecord(
+            code="CMRA006",
+            entity="LIRA",
+            season=Season(2025),
+            a_team="Team A",
+            b_team="Team F",
+            a_club_code="0000001",
+            b_club_code="0000006",
+            score=("F", "F"),
+        ),
+        MatchRecord(
+            code="CMRA007",
+            entity="LIRA",
+            season=Season(2025),
+            a_team="Team A",
+            b_team="Team G",
+            a_club_code="0000001",
+            b_club_code="0000007",
+            score=("0", "0"),
+        ),
+    ]
+
+    with (
+        Session(engine) as session,
+        ArchiveService(tmp_path) as archive,
+        FfvbClient(
+            http=SourceHttpClient(base_url="https://www.ffvbbeach.org/ffvbapp"),
+            archive=archive,
+            archive_mode=ArchiveMode.USE,
+        ) as client,
+    ):
+        downloader = BulkFdmeDownloader(
+            FdmeDownloadConfig(base_url=client.http.base_url, archive_mode=ArchiveMode.USE, engine_name="httpx"),
+            archive,
+            transport=transport,
+        )
+        importer = FdmeImporter(session=session, client=client)
+        assert [t.match_code for t in importer.build_tasks(matches)] == ["CMRA001", "CMRA002", "CMRA003"]
+        assert len(importer.build_tasks(matches, played_only=False)) == 7
+
+        summary = importer.download_fdmes(matches, downloader=downloader)
+        assert sorted(requested_codes) == ["CMRA001", "CMRA002", "CMRA003"]
+        assert summary.counts[FdmeDownloadStatus.DOWNLOADED] == 3

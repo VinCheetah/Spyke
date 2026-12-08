@@ -140,6 +140,11 @@ class AdressierParser(CsvParser[TeamRecord]):
                 TeamRecord(
                     club_code=self._safe_get(row, COL_NCLUB),
                     name=self._safe_get(row, COL_NOM_CLUB),
+                    entity_code=self._safe_get(row, COL_ENTITE),
+                    poule_code=self._safe_get(row, COL_POULE),
+                    position=self._safe_get_int(row, COL_POSITION),
+                    president=self._safe_get(row, COL_PRESIDENT),
+                    colors=self._safe_get(row, COL_COULEURS),
                     coach=self._safe_get(row, COL_ENTRAINEUR),
                     assistant_coach=self._safe_get(row, COL_ADJOINT),
                     venues=venues or None,

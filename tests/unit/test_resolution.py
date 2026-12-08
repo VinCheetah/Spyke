@@ -17,7 +17,7 @@ def test_club_resolution_prefers_external_identifier() -> None:
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         league = LeagueModel(name="Ligue", code_ffvb="L", echelon=Echelon.REGIONAL)
-        club = ClubModel(name="AS Villeurbanne", code_ffvb=1_234_567, city="Lyon", league=league)
+        club = ClubModel(name="AS Villeurbanne", code_ffvb="0123456", city="Lyon", league=league)
         session.add_all([league, club])
         session.flush()
         session.add(
@@ -38,8 +38,8 @@ def test_club_resolution_keeps_equal_name_candidates_ambiguous() -> None:
     with Session(engine) as session:
         session.add_all(
             [
-                ClubModel(name="Volley Club", code_ffvb=1_234_567, city="Lille"),
-                ClubModel(name="Volley Club", code_ffvb=2_345_678, city="Rouen"),
+                ClubModel(name="Volley Club", code_ffvb="0123456", city="Lille"),
+                ClubModel(name="Volley Club", code_ffvb="0234567", city="Rouen"),
             ]
         )
         session.commit()

@@ -51,12 +51,22 @@ class Jersey(int):
 
 
 class CodeClub(int):
-    def __new__(cls, valeur: int):
-        # Validation avant la création de l'objet
-        entier = super().__new__(cls, valeur)
-        if not (1_000_000 <= entier < 10_000_000):
-            raise ValueError(f"La valeur {entier} est hors de la plage [1000000..9999999]")
+    def __new__(cls, valeur: int | str):
+        # Validation avant la création de l'objet (les codes FFVB font 7 chiffres avec zéros initiaux ex: 0015365)
+        if isinstance(valeur, str):
+            raw = valeur.strip()
+            if not raw.isdigit() or len(raw) != 7:
+                raise ValueError(f"Code club FFVB invalide: {valeur!r}")
+            entier = super().__new__(cls, int(raw))
+        else:
+            entier = super().__new__(cls, valeur)
+        if not (1 <= entier < 10_000_000):
+            raise ValueError(f"La valeur {entier} est hors de la plage [1..9999999]")
         return entier
+
+    @property
+    def formatted(self) -> str:
+        return f"{int(self):07d}"
 
 
 class SetNumber(int):

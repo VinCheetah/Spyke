@@ -52,6 +52,7 @@ class EntityRecord(Record):
     headquarters_address: list[str] | None = None
     president: str | None = None
     parents_code: list[str] | None = None
+    children_codes: list[str] | None = None
     clubs_code: list[str] | None = None
 
     @property
@@ -83,6 +84,23 @@ class PouleRecord(Record):
 
 
 @dataclass
+class PoolHeaderRecord(Record):
+    """Age category, gender, and official label extracted from a 3-char blank FDME PDF."""
+
+    season_code: str
+    entity_code: str
+    pool_code: str
+    competition_name: str | None = None
+    category: str | None = None
+    gender: str | None = None
+    competition_entity: str | None = None
+
+    @property
+    def external_id(self) -> str:
+        return f"{self.season_code}:{self.entity_code}:{self.pool_code}"
+
+
+@dataclass
 class CompetitionRecord(Record):
     name: str
     entity_code: str
@@ -101,12 +119,15 @@ class MatchRecord(Record):
     b_club_code: str | None
     score: tuple[str, str] | None = None
     sets: list[tuple[int, int]] | None = None
+    total_points: tuple[int, int] | None = None
     date: str | None = None
     time: str | None = None
     journee: str | None = None
     venue: str | None = None
     referees: list[RefereeRecord] | None = None
     marqueurs: list[RefereeRecord] | None = None
+    line_judges: list[RefereeRecord] | None = None
+    supervisors: list[RefereeRecord] | None = None
 
 
 @dataclass
@@ -124,6 +145,11 @@ class VenueRecord(Record):
 class TeamRecord(Record):
     club_code: str | None = None
     name: str | None = None
+    entity_code: str | None = None
+    poule_code: str | None = None
+    position: int | None = None
+    president: str | None = None
+    colors: str | None = None
     coach: str | None = None
     assistant_coach: str | None = None
     venues: list[VenueRecord] | None = None

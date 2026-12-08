@@ -31,6 +31,7 @@ class Division(StrEnum):
 
     PRO_A = "PRO A"
     PRO_B = "PRO B"
+    SUPERCOUPE = "SUPERCOUPE"
     ELITE = "ELITE"
     ELITE_AVENIR = "ELITE AVENIR"
     NATIONALE_1 = "NATIONALE 1"
@@ -42,7 +43,7 @@ class Division(StrEnum):
     COUPE_DE_FRANCE_ASSIS = "COUPE DE FRANCE ASSIS"
     COUPE_DE_FRANCE_SOURD = "COUPE DE FRANCE SOURD"
     COUPE_DE_FRANCE_JEUNES = "COUPE DE FRANCE JEUNES"
-    PRE_NATIONALE = "PRE_NATIONALE"
+    PRE_NATIONALE = "PRE NATIONALE"
     REGIONALE_1 = "REGIONALE 1"
     REGIONALE = "REGIONALE"
     REGIONALE_2 = "REGIONALE 2"
@@ -50,7 +51,7 @@ class Division(StrEnum):
     REGIONALE_4 = "REGIONALE 4"
     JEUNES_ELITE = "JEUNES ELITE"
     JEUNES_REGIONALE = "JEUNES REGIONALE"
-    PRE_REGIONALE = "PRE_REGIONALE"
+    PRE_REGIONALE = "PRE REGIONALE"
     DEPARTEMENTALE_1 = "DEPARTEMENTALE 1"
     DEPARTEMENTALE = "DEPARTEMENTALE"
     DEPARTEMENTALE_2 = "DEPARTEMENTALE 2"
@@ -58,7 +59,7 @@ class Division(StrEnum):
     DEPARTEMENTALE_4 = "DEPARTEMENTALE 4"
     JEUNES_DEPARTEMENTALE = "JEUNES DEPARTEMENTALE"
     LOISIR = "LOISIR"
-    UNKNOW = "UNKNOWN"
+    UNKNOWN = "UNKNOWN"
 
 
 class Echelon(StrEnum):
@@ -101,10 +102,28 @@ class RolePlayer(StrEnum):
 
 
 class RoleCoach(StrEnum):
-    """Rôle de l'entraîneur sur une feuille de match."""
+    """Rôle d'un officiel d'équipe sur une feuille de match FFVB."""
 
-    ENTRAINEUR = "ENTRAINEUR"
-    ASSISTANT = "ASSISTANT"
+    EA = "EA"  # Entraîneur principal
+    EB = "EB"  # Entraîneur adjoint 1
+    EC = "EC"  # Entraîneur adjoint 2 / chef
+    ME = "ME"  # Médecin
+    SO = "SO"  # Soigneur / Kinésithérapeute
+    OTHER = "OTHER"
+
+    @classmethod
+    def from_raw(cls, label: str | None) -> "RoleCoach":
+        """Normalize a raw FDME official role code into a RoleCoach value."""
+        if not label:
+            return cls.OTHER
+        cleaned = label.strip().upper().rstrip(".")
+        if cleaned in cls.__members__:
+            return cls[cleaned]
+        if cleaned in {"ENTRAINEUR", "COACH"}:
+            return cls.EA
+        if cleaned in {"ASSISTANT", "ADJOINT"}:
+            return cls.EB
+        return cls.OTHER
 
 
 class Side(StrEnum):
@@ -123,6 +142,8 @@ class MatchStatus(StrEnum):
     CANCELLED = "CANCELLED"
     FORFEIT = "FORFEIT"
     DOUBLE_FORFEIT = "DOUBLE_FORFEIT"
+    PENALTY = "PENALTY"
+    EXEMPT = "EXEMPT"
     UNKNOWN = "UNKNOWN"
 
 
@@ -159,11 +180,34 @@ class RawDataCategory(StrEnum):
     CALENDAR = "CALENDAR"
     COMPETITIONS = "COMPETITIONS"
     FDME = "FDME"
+    POOL_FDME = "POOL_FDME"
     CLUBS = "CLUBS"
     ENTITIES = "ENTITIES"
     ENTITIES_CODE = "ENTITIES_CODE"
     ENTITY = "ENTITY"
     ADDRESSIER = "ADDRESSIER"
+    LNV_STATS = "LNV_STATS"
+
+
+class AddressCategory(StrEnum):
+    """Catégorie structurelle d'une adresse postale française normalisée."""
+
+    COMPLETE = "COMPLETE"
+    BUILDING_CITY = "BUILDING_CITY"
+    PO_BOX_CITY = "PO_BOX_CITY"
+    CITY_ONLY = "CITY_ONLY"
+    STREET_ONLY = "STREET_ONLY"
+    INVALID = "INVALID"
+
+
+class GeocodingPrecision(StrEnum):
+    """Granularité de géocodage obtenue pour une adresse ou une salle."""
+
+    HOUSENUMBER = "housenumber"
+    STREET = "street"
+    LOCALITY = "locality"
+    MUNICIPALITY = "municipality"
+    MANUAL = "manual"
 
 
 class ArchiveMode(StrEnum):

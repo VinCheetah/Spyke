@@ -48,6 +48,16 @@ def is_blank_match_sheet(data: bytes) -> bool:
     return b"Ville:\nSalle:" in sample or b"Ville:\r\nSalle:" in sample
 
 
+def is_blank_ffvb_aalnv_template(data: bytes) -> bool:
+    """Detect FFVB's ~29 KB empty template served for pro AALNV matches."""
+    if not data or not is_pdf_header(data):
+        return False
+    # Real AALNV pro sheets use Synactis eScoresheet ("Ordre du service" / "Rondes de")
+    if b"Ordre du service" in data or b"Synactis" in data:
+        return False
+    return b"0 / 0" in data or b"Nombre de joueurs : 0" in data or is_blank_match_sheet(data)
+
+
 def is_html_error_response(data: bytes) -> bool:
     """Detect an HTML error page or PHP fatal error disguised as an HTTP 200 payload."""
     if not data:

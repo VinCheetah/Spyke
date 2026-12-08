@@ -112,6 +112,7 @@ class CalendarDownloadConfig:
     max_retries: int = 3
     force: bool = False
     current_season: str = field(default_factory=lambda: get_current_season_code())
+    current_season_ttl_seconds: float | None = 3600.0
 
 
 def get_current_season_code() -> str:
@@ -261,17 +262,28 @@ class BulkCalendarDownloader:
             )
 
         if mode == ArchiveMode.USE and not self.config.force:
-            doc = self.archive.load(category=RawDataCategory.CALENDAR, params=archive_params)
-            if doc is not None:
-                sha = hashlib.sha256(doc.body).hexdigest()
-                return CalendarDownloadResult(
-                    entity_code=task.entity_code,
-                    season=task.season,
-                    status=CalendarDownloadStatus.CACHED,
-                    document=doc,
-                    file_size=len(doc.body),
-                    sha256=sha,
+            ttl = self.config.current_season_ttl_seconds
+            can_use_cache = (
+                not task.is_current_season
+                or ttl is None
+                or self.archive.is_fresh(
+                    category=RawDataCategory.CALENDAR,
+                    params=archive_params,
+                    ttl_seconds=ttl,
                 )
+            )
+            if can_use_cache:
+                doc = self.archive.load(category=RawDataCategory.CALENDAR, params=archive_params)
+                if doc is not None:
+                    sha = hashlib.sha256(doc.body).hexdigest()
+                    return CalendarDownloadResult(
+                        entity_code=task.entity_code,
+                        season=task.season,
+                        status=CalendarDownloadStatus.CACHED,
+                        document=doc,
+                        file_size=len(doc.body),
+                        sha256=sha,
+                    )
 
         if mode == ArchiveMode.REFRESH and not task.is_current_season and not self.config.force:
             entry = self.archive.get_entry(category=RawDataCategory.CALENDAR, params=archive_params)
@@ -326,6 +338,7 @@ class BulkCalendarDownloader:
         if mode != ArchiveMode.DISABLED and not self.config.force:
             cached_sha = self.archive.get_sha256(category=RawDataCategory.CALENDAR, params=archive_params)
             if cached_sha and cached_sha == sha256:
+                self.archive.touch_fetched(category=RawDataCategory.CALENDAR, params=archive_params)
                 return CalendarDownloadResult(
                     entity_code=task.entity_code,
                     season=task.season,

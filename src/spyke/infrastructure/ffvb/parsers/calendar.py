@@ -54,9 +54,81 @@ COL_VID_NOM = 38  # Vid_Nom
 # Colonne 39 : vide (trailing ;)
 
 MIN_COLUMNS = 13  # Minimum requis pour un export valide (jusqu'à Salle)
+EXPECTED_COLUMNS = 40
+_HEAD_LEN = 5  # Entité, Jo, Match, Date, Heure
+_TAIL_LEN = 27  # Arb1_Lic (col 13) .. trailing empty (col 39)
+_CLUB_CODE_RE = re.compile(r"^\d{7}$")
+_SET_RESULT_RE = re.compile(r"^\s*[0-9PF]+\s*/\s*[0-9PF]+\s*$")
 
 # Timeout plus long pour l'export CSV (le serveur peut mettre > 45s)
 EXPORT_TIMEOUT = 90
+
+
+def _join_nonempty(parts: list[str]) -> str:
+    return "; ".join(p.strip() for p in parts if p and p.strip())
+
+
+def _is_officials_tail(tail: list[str]) -> bool:
+    """Return True when the trailing 27 columns match the Arb1..Vid layout."""
+    if len(tail) != _TAIL_LEN:
+        return False
+    arb1_lic = tail[0].strip()
+    arb2_lic = tail[4].strip()
+    return (arb1_lic in ("", "0") or arb1_lic.isdigit()) and (arb2_lic in ("", "0") or arb2_lic.isdigit())
+
+
+def _realign_overlong_row(row: list[str]) -> list[str] | None:
+    """Realign a CSV row with >40 fields caused by unescaped ';' in team or venue names."""
+    if len(row) <= EXPECTED_COLUMNS:
+        return row
+    head = row[:_HEAD_LEN]
+    tail = row[-_TAIL_LEN:]
+    if not _is_officials_tail(tail):
+        return None
+
+    mid = row[_HEAD_LEN:-_TAIL_LEN]
+    if len(mid) < 8:
+        return None
+
+    eqa_no = mid[0]
+    eqb_idx: int | None = None
+    for idx in range(2, len(mid) - 4):
+        if _CLUB_CODE_RE.match(mid[idx].strip()):
+            eqb_idx = idx
+            break
+
+    if eqb_idx is not None:
+        eqa_nom = _join_nonempty(mid[1:eqb_idx])
+        eqb_no = mid[eqb_idx]
+        after_eqb = mid[eqb_idx + 1 :]
+    else:
+        eqa_nom = mid[1]
+        eqb_no = mid[2]
+        after_eqb = mid[3:]
+
+    if len(after_eqb) < 5:
+        return None
+
+    set_idx: int | None = None
+    for idx in range(1, len(after_eqb) - 3):
+        if _SET_RESULT_RE.match(after_eqb[idx]):
+            set_idx = idx
+            break
+
+    if set_idx is not None:
+        eqb_nom = _join_nonempty(after_eqb[:set_idx])
+        set_col = after_eqb[set_idx]
+        score_col = after_eqb[set_idx + 1]
+        total_col = after_eqb[set_idx + 2]
+        salle = _join_nonempty(after_eqb[set_idx + 3 :])
+    else:
+        eqb_nom = _join_nonempty(after_eqb[:-4])
+        set_col = after_eqb[-4]
+        score_col = after_eqb[-3]
+        total_col = after_eqb[-2]
+        salle = after_eqb[-1]
+
+    return head + [eqa_no, eqa_nom, eqb_no, eqb_nom, set_col, score_col, total_col, salle] + tail
 
 
 class CalendarParser(HttpDocumentParser[MatchRecord]):
@@ -80,21 +152,62 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
         # from breaking the CSV delimiter ';'
         content = html.unescape(content)
 
-        # Parse CSV (séparé par points-virgules)
-        reader = csv.reader(io.StringIO(content), delimiter=";")
+        # Parse raw ';'-delimited export without quotechar handling so unescaped '"'
+        # inside venue or team names never swallows subsequent lines.
+        reader = csv.reader(io.StringIO(content), delimiter=";", quoting=csv.QUOTE_NONE)
         matches: list[MatchRecord] = []
-        for row_idx, row in enumerate(reader):  # Commence à la ligne 2 pour ignorer l'en-tête
+        header_len = EXPECTED_COLUMNS
+        for row_idx, raw_row in enumerate(reader):
             # Ignorer la première ligne (en-têtes)
             if row_idx == 0:
+                header_len = len(raw_row) or EXPECTED_COLUMNS
+                continue
+            if not raw_row or (len(raw_row) == 1 and not raw_row[0].strip()):
                 continue
 
-            if len(row) != 40:
-                logger.critical(
-                    "Ligne %d pour %s (saison %s) a un nombre inattendu de colonnes (%d au lieu de 40): %s",
+            row = raw_row
+            if len(row) < MIN_COLUMNS:
+                logger.warning(
+                    "Ligne %d pour %s (saison %s) ignorée: trop peu de colonnes (%d < %d): %s",
                     row_idx + 1,
                     entity_code,
                     season,
                     len(row),
+                    MIN_COLUMNS,
+                    row,
+                )
+                continue
+
+            if len(row) > EXPECTED_COLUMNS:
+                realigned = _realign_overlong_row(row)
+                if realigned is not None:
+                    logger.warning(
+                        "Ligne %d pour %s (saison %s) réalignée (%d -> %d colonnes)",
+                        row_idx + 1,
+                        entity_code,
+                        season,
+                        len(row),
+                        len(realigned),
+                    )
+                    row = realigned
+                else:
+                    logger.warning(
+                        "Ligne %d pour %s (saison %s) a %d colonnes (attendu %d), tronquée aux champs de base: %s",
+                        row_idx + 1,
+                        entity_code,
+                        season,
+                        len(row),
+                        EXPECTED_COLUMNS,
+                        row,
+                    )
+            elif len(row) != EXPECTED_COLUMNS and len(row) != header_len:
+                logger.warning(
+                    "Ligne %d pour %s (saison %s) a un nombre inattendu de colonnes (%d au lieu de %d): %s",
+                    row_idx + 1,
+                    entity_code,
+                    season,
+                    len(row),
+                    EXPECTED_COLUMNS,
                     row,
                 )
 
@@ -142,6 +255,19 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
                         sets = sets or []
                         sets.append((int(sa), int(sb)))
 
+            # Total points ("50-23")
+            total_points: tuple[int, int] | None = None
+            if len(row) > COL_TOTAL and (tot_str := self._clean_str(row[COL_TOTAL])):
+                tot_parts = tot_str.split("-")
+                if (
+                    len(tot_parts) == 2
+                    and (ta := self._clean_str(tot_parts[0]))
+                    and (tb := self._clean_str(tot_parts[1]))
+                    and ta.isdigit()
+                    and tb.isdigit()
+                ):
+                    total_points = (int(ta), int(tb))
+
             # Date et heure
             date_match: str | None = None
             if len(row) > COL_DATE and row[COL_DATE] and re.match(r"^\d{4}-\d{2}-\d{2}$", row[COL_DATE]):
@@ -182,11 +308,28 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
                         )
 
             # Juges de ligne (paires licence/nom : colonnes 21-28)
-            juges: list[str] | None = None
-            for jl_nom_col in (COL_JDL1_NOM, COL_JDL2_NOM, COL_JDL3_NOM, COL_JDL4_NOM):
-                if jl_nom_col < len(row) and (jl := self._clean_str(row[jl_nom_col])):
-                    juges = juges or []
-                    juges.append(jl)
+            juges_ligne: list[RefereeRecord] = []
+            for jl_lic_col, jl_nom_col in (
+                (COL_JDL1_LIC, COL_JDL1_NOM),
+                (COL_JDL2_LIC, COL_JDL2_NOM),
+                (COL_JDL3_LIC, COL_JDL3_NOM),
+                (COL_JDL4_LIC, COL_JDL4_NOM),
+            ):
+                if jl_nom_col < len(row):
+                    jl_nom = self._clean_str(row[jl_nom_col])
+                    jl_lic = self._clean_str(row[jl_lic_col]) if jl_lic_col < len(row) else None
+                    if jl_lic == "0":
+                        jl_lic = None
+                    if jl_nom == "0":
+                        jl_nom = None
+                    if jl_nom or jl_lic:
+                        juges_ligne.append(
+                            RefereeRecord(
+                                licence=jl_lic,
+                                name=jl_nom or "",
+                                role=RoleReferee.JUGE_LIGNE,
+                            )
+                        )
 
             # Marqueurs (paires licence/nom : colonnes 29-32)
             marqueurs: list[RefereeRecord] = []
@@ -194,18 +337,21 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
                 (COL_MRQ1_NOM, COL_MRQ1_LIC, RoleReferee.MARQUEUR),
                 (COL_MRQ2_NOM, COL_MRQ2_LIC, RoleReferee.MARQUEUR_ASSISTANT),
             ):
-                if (
-                    mrq_lic_col < len(row)
-                    and (mrq := self._clean_str(row[mrq_nom_col]))
-                    and (mrq_lic := self._clean_str(row[mrq_lic_col]))
-                ):
-                    marqueurs.append(
-                        RefereeRecord(
-                            licence=mrq_lic,
-                            name=mrq,
-                            role=role,
+                if mrq_nom_col < len(row):
+                    mrq = self._clean_str(row[mrq_nom_col])
+                    mrq_lic = self._clean_str(row[mrq_lic_col]) if mrq_lic_col < len(row) else None
+                    if mrq_lic == "0":
+                        mrq_lic = None
+                    if mrq == "0":
+                        mrq = None
+                    if mrq or mrq_lic:
+                        marqueurs.append(
+                            RefereeRecord(
+                                licence=mrq_lic,
+                                name=mrq or "",
+                                role=role,
+                            )
                         )
-                    )
 
             # Entité source réelle de la ligne si renseignée (ex: AALNV dans export ABCCS)
             entity = self._clean_str(row[COL_ENTITE]) if len(row) > COL_ENTITE else entity_code
@@ -220,7 +366,7 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
 
             match_info = MatchRecord(
                 code=code_match,
-                entity=entity,
+                entity=entity or entity_code,
                 season=season,
                 a_team=equipe_a_nom,
                 b_team=equipe_b_nom,
@@ -231,8 +377,10 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
                 score=set_result,
                 venue=salle,
                 sets=sets or None,
+                total_points=total_points,
                 referees=referees or None,
                 marqueurs=marqueurs or None,
+                line_judges=juges_ligne or None,
                 journee=journee,
             )
 

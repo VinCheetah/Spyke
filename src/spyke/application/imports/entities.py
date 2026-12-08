@@ -5,6 +5,15 @@ from collections.abc import Callable
 
 from sqlalchemy import select
 
+from spyke.application.cleaning import (
+    clean_email,
+    clean_person_name,
+    clean_phones,
+    clean_text,
+    clean_website,
+    parse_french_address,
+)
+from spyke.application.imports.address_store import find_or_create_address
 from spyke.application.imports.base import BaseImporter, ImportSummary, run_async
 from spyke.domain.enums import Echelon, RawDataCategory
 from spyke.domain.rules.categorisation import get_echelon_from_code_ffvb
@@ -65,13 +74,19 @@ class EntitiesImporter(BaseImporter[EntityRecord, EntityModel]):
                 continue
 
             form_data = self.client.endpoints.entities_directory_params.copy()
-            if entity.entity_type == Echelon.DEPARTEMENTAL:
+            is_committee_in_dir = (
+                entity.entity_type == Echelon.DEPARTEMENTAL
+                or entity.num_ffvb in {"020", "999"}
+                or entity.num_ffvb.startswith(("97", "98"))
+            )
+            dir_type = Echelon.DEPARTEMENTAL if is_committee_in_dir else Echelon.REGIONAL
+            if is_committee_in_dir:
                 form_data["ws_new_comit"] = entity.num_ffvb
             else:
                 form_data["ws_new_ligue"] = entity.num_ffvb
 
-            archive_params = {"entity_type": entity.entity_type, "entity_code": entity.num_ffvb}
-            key_id = f"{entity.entity_type.value}:{entity.num_ffvb}"
+            archive_params = {"entity_type": dir_type, "entity_code": entity.num_ffvb}
+            key_id = f"{dir_type.value}:{entity.num_ffvb}"
             entities_by_key[key_id] = entity
             tasks.append(
                 DocumentTask(
@@ -174,11 +189,22 @@ class EntitiesImporter(BaseImporter[EntityRecord, EntityModel]):
             if was_created:
                 created += 1
             else:
-                model.name = record.name
-                model.code_ffvb = record.code_ffvb
-                model.echelon = get_echelon_from_code_ffvb(record.code_ffvb)
+                self._update(model, record)
                 updated += 1
+        self.session.flush()
         return ImportSummary(len(records), created, updated)
+
+    def _update(self, model: EntityModel, record: EntityRecord) -> None:
+        model.name = clean_text(record.name) or record.code_ffvb
+        model.code_ffvb = record.code_ffvb
+        model.num_ffvb = record.num_ffvb or model.num_ffvb
+        model.echelon = get_echelon_from_code_ffvb(record.code_ffvb)
+        phones = clean_phones(record.phone_numbers)
+        model.phone = phones[0] if phones else model.phone
+        model.phones = phones or model.phones
+        model.email = clean_email(record.email) or model.email
+        model.website = clean_website(record.website) or model.website
+        model.president = clean_person_name(record.president) or model.president
 
     def _get_entities(self) -> list[EntityRecord]:
         """Retrieve all entities from the database."""
@@ -199,7 +225,7 @@ class EntitiesImporter(BaseImporter[EntityRecord, EntityModel]):
         if all_entities:
             return entities
         for entity_code in selected_entities:
-            if not any([e.code_ffvb == entity_code for e in entities]):
+            if not any(e.code_ffvb == entity_code for e in entities):
                 raise ValueError(f"Entity code '{entity_code}' not found in the available entities.")
         return [entity for entity in entities if entity.code_ffvb in selected_entities]
 
@@ -208,24 +234,34 @@ class EntitiesImporter(BaseImporter[EntityRecord, EntityModel]):
             select(EntityModel).where(EntityModel.code_ffvb == record.code_ffvb)
         )
         if model is None:
+            phones = clean_phones(record.phone_numbers)
+            addr_id: int | None = None
+            if parsed := parse_french_address(record.headquarters_address):
+                addr_id = find_or_create_address(self.session, parsed).id
             model = EntityModel(
                 code_ffvb=record.code_ffvb,
-                name=record.name,
+                num_ffvb=record.num_ffvb,
+                name=clean_text(record.name) or record.code_ffvb,
                 echelon=get_echelon_from_code_ffvb(record.code_ffvb),
+                address_id=addr_id,
+                email=clean_email(record.email),
+                website=clean_website(record.website),
+                phone=phones[0] if phones else None,
+                phones=phones,
+                president=clean_person_name(record.president),
             )
             self.session.add(model)
             self.session.flush()
             return model, True
-        else:
-            return model, False
+        return model, False
 
 
 if __name__ == "__main__":
-    from spyke.infrastructure.database.session import Session
+    from spyke.infrastructure.database.session import DatabaseSession
     from spyke.infrastructure.ffvb.client import FfvbClient
 
-    importer = EntitiesImporter(Session(), FfvbClient())
-    entities = importer.get_entities()
-    print(entities)
-    importer.enrich_entities_codes(entities)
-    importer.enrich_entities(entities)
+    with DatabaseSession() as session, FfvbClient() as client:
+        importer = EntitiesImporter(session, client)
+        entities = importer.get_filtered_entities([], True)
+        importer.enrich_entities_codes(entities)
+        importer.enrich_entities(entities)

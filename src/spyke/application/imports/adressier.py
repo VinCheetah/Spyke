@@ -3,11 +3,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from spyke.application.imports.base import BaseImporter, run_async
+from sqlalchemy import select
+
+from spyke.application.cleaning import clean_club_code, clean_text, normalize_key
+from spyke.application.imports.base import BaseImporter, ImportSummary, run_async
 from spyke.config import settings
 from spyke.domain.entities.organisation import Season
 from spyke.domain.enums import RawDataCategory
-from spyke.infrastructure.database.models.models import TeamModel
+from spyke.infrastructure.database.models.models import ClubModel, TeamModel
 from spyke.infrastructure.ffvb.bulk_calendar import get_current_season_code
 from spyke.infrastructure.ffvb.bulk_documents import (
     BulkDocumentDownloader,
@@ -186,29 +189,42 @@ class AdressierImporter(BaseImporter[TeamRecord, TeamModel]):
             )
         )
 
-    def import_records(self, records: list[TeamRecord]) -> None:
+    def import_records(self, records: list[TeamRecord]) -> ImportSummary:
+        created = updated = 0
         for record in records:
             model, was_created = self.find_or_create(record)
-            if not was_created:
+            if was_created:
+                created += 1
+            else:
                 self._update(model, record)
+                updated += 1
+        self.session.flush()
+        return ImportSummary(len(records), created, updated)
+
+    def _update(self, model: TeamModel, record: TeamRecord) -> None:
+        if name := clean_text(record.name):
+            model.name = name
+            model.normalized_name = normalize_key(name)
 
     def find_or_create(self, record: TeamRecord) -> tuple[TeamModel, bool]:
+        cc = clean_club_code(record.club_code)
+        club_id = self.session.scalar(select(ClubModel.id).where(ClubModel.code_ffvb == cc)) if cc else None
+        name = clean_text(record.name) or "Unknown"
+        norm = normalize_key(name)
         model = self.session.scalar(
             select(TeamModel).where(
-                TeamModel.club_code == record.club_code,
-                TeamModel.name == record.name,
+                TeamModel.club_id == club_id,
+                TeamModel.normalized_name == norm,
             )
         )
         if model is not None:
             return model, False
 
         model = TeamModel(
-            club_code=record.club_code,
-            name=record.name,
-            coach=record.coach,
-            assistant_coach=record.assistant_coach,
-            venues=record.venues,
+            club_id=club_id,
+            name=name,
+            normalized_name=norm,
         )
         self.session.add(model)
-        self.session.commit()
+        self.session.flush()
         return model, True

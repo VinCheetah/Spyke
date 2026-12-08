@@ -193,6 +193,7 @@ class FfvbClient:
         timeout: float | None = None,
         max_retries: int | None = None,
         force: bool = False,
+        current_season_ttl_seconds: float | None = None,
     ) -> BulkCalendarDownloader:
         """Create a configured ``BulkCalendarDownloader`` sharing this client's archive and mode."""
         config = CalendarDownloadConfig(
@@ -207,6 +208,11 @@ class FfvbClient:
             timeout=timeout if timeout is not None else settings.ffvb_export_timeout,
             max_retries=max_retries if max_retries is not None else settings.ffvb_retries,
             force=force,
+            current_season_ttl_seconds=(
+                current_season_ttl_seconds
+                if current_season_ttl_seconds is not None
+                else float(settings.ffvb_calendar_ttl_seconds)
+            ),
         )
         return BulkCalendarDownloader(config=config, archive=self.archive)
 

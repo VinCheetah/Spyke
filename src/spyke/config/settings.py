@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     base_dir: Path = Path(__file__).parent.parent.parent.parent
     data_dir: Path = Path("")
     archive_dir: Path = Path("")
+    cache_dir: Path = Path("")
     logs_dir: Path = Path("")
 
     # Base de données principale (données canoniques volley)
@@ -36,6 +37,11 @@ class Settings(BaseSettings):
     # Base de données de l'archive (indépendante de la base principale)
     # Par défaut: sqlite:///absolute/path/to/data/archive/archive.db
     archive_database_url: str = ""
+
+    # Base de données annexe de cache persistant (géocodage, clubs, logos)
+    # Indépendante de spyke.db afin de survivre à un reset complet
+    # Par défaut: sqlite:///absolute/path/to/data/cache/reference_cache.db
+    cache_database_url: str = ""
 
     # PostgreSQL spécifique (optionnel, pour construction dynamique de l'URL)
     postgres_host: str | None = None
@@ -55,15 +61,26 @@ class Settings(BaseSettings):
     ffvb_fdme_min_concurrency: int = 4
     ffvb_calendar_concurrency: int = 6
     ffvb_calendar_heavy_concurrency: int = 2
+    ffvb_calendar_ttl_seconds: int = 3600  # Durée de vie du cache calendrier saison actuelle (1 heure)
     ffvb_referential_concurrency: int = 12
     ffvb_referential_min_concurrency: int = 4
     ffvb_addressier_concurrency: int = 6
     ffvb_retries: int = 3
 
-    # Serveur Web
+    # Serveur Web & Authentification
     web_host: str = "127.0.0.1"
     web_port: int = 8000
     secret_key: str = "dev-secret-key-change-in-production"
+    session_cookie_name: str = "spyke_session"
+    session_ttl_days: int = 30
+    session_cookie_secure: bool = False
+
+    # OAuth2 / OpenID Connect (Connexion directe Google / Gmail, Microsoft, ...)
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    microsoft_client_id: str | None = None
+    microsoft_client_secret: str | None = None
+    oauth_redirect_base_url: str | None = None
 
     # Logging
     log_level: str = "INFO"
@@ -76,11 +93,13 @@ class Settings(BaseSettings):
         self.base_dir = Path(__file__).parent.parent.parent.parent.resolve()
         self.data_dir = self.base_dir / "data"
         self.archive_dir = self.data_dir / "archive"
+        self.cache_dir = self.data_dir / "cache"
         self.logs_dir = self.base_dir / "logs"
 
         # Créer les dossiers nécessaires
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.archive_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
         # Construire l'URL de base de données (si non fournie explicitement)
@@ -96,6 +115,10 @@ class Settings(BaseSettings):
         if not self.archive_database_url:
             archive_db_path = self.archive_dir / "archive.db"
             self.archive_database_url = f"sqlite:///{archive_db_path}"
+
+        if not self.cache_database_url:
+            cache_db_path = self.cache_dir / "reference_cache.db"
+            self.cache_database_url = f"sqlite:///{cache_db_path}"
 
     def _build_postgres_url(self) -> str:
         """Construit l'URL PostgreSQL depuis les variables individuelles."""

@@ -3,10 +3,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
+from sqlalchemy import select
+
+from spyke.application.cleaning import clean_text, normalize_key
 from spyke.application.imports.base import BaseImporter, ImportSummary, run_async
 from spyke.domain.entities.organisation import Season
-from spyke.domain.enums import RawDataCategory
-from spyke.infrastructure.database.models.models import CompetitionModel
+from spyke.domain.enums import Echelon, RawDataCategory
+from spyke.domain.rules.categorisation import get_echelon_from_code_ffvb
+from spyke.infrastructure.database.models.models import CompetitionModel, EntityModel, SeasonModel
 from spyke.infrastructure.ffvb.bulk_calendar import get_current_season_code
 from spyke.infrastructure.ffvb.bulk_documents import (
     BulkDocumentDownloader,
@@ -143,24 +147,56 @@ class CompetitionImporter(
             else:
                 self._update(model, record)
                 updated += 1
+        self.session.flush()
         return ImportSummary(len(records), created, updated)
 
+    def _update(self, model: CompetitionModel, record: CompetitionRecord) -> None:
+        model.name = clean_text(record.name) or model.name
+        model.normalized_name = normalize_key(model.name)
+
     def find_or_create(self, record: CompetitionRecord) -> tuple[CompetitionModel, bool]:
+        season_obj = Season(record.season_start)
+        season = self.session.scalar(select(SeasonModel).where(SeasonModel.start_year == record.season_start))
+        if season is None:
+            season = SeasonModel(
+                start_year=season_obj.start_year,
+                code=season_obj.code,
+                start_date=season_obj.start_date,
+                end_date=season_obj.end_date,
+            )
+            self.session.add(season)
+            self.session.flush()
+
+        ent_code = record.entity_code.strip().upper()
+        organizer = self.session.scalar(select(EntityModel).where(EntityModel.code_ffvb == ent_code))
+        if organizer is None:
+            try:
+                echelon = get_echelon_from_code_ffvb(ent_code)
+            except ValueError:
+                echelon = Echelon.NATIONAL
+            organizer = EntityModel(code_ffvb=ent_code, name=ent_code, echelon=echelon)
+            self.session.add(organizer)
+            self.session.flush()
+
+        name = clean_text(record.name) or "Unknown"
+        norm = normalize_key(name)
         model = self.session.scalar(
             select(CompetitionModel).where(
-                CompetitionModel.name == record.name,
-                CompetitionModel.entity_code == record.entity_code,
-                CompetitionModel.season_start == record.season_start,
+                CompetitionModel.season_id == season.id,
+                CompetitionModel.organizer_id == organizer.id,
+                CompetitionModel.normalized_name == norm,
             )
         )
         if model is not None:
             return model, False
 
         model = CompetitionModel(
-            name=record.name,
-            entity_code=record.entity_code,
-            season_start=record.season_start,
+            season_id=season.id,
+            organizer_id=organizer.id,
+            name=name,
+            normalized_name=norm,
+            echelon=organizer.echelon,
         )
         self.session.add(model)
-        self.session.commit()
+        self.session.flush()
         return model, True

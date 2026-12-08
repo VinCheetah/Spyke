@@ -65,11 +65,25 @@ class Season:
         return f"{str(self.start_year)[-2:]}/{str(self.end_year)[-2:]}"
 
     @classmethod
-    def from_code(cls, start_year: str) -> "Season":
-        """Crée une instance de Season à partir d'une année de début."""
-        if start_year.isdigit() and len(start_year) == 4:
-            return cls(start_year=int(start_year))
-        raise ValueError(f"Invalid start year for Season: {start_year}")
+    def from_code(cls, value: str) -> "Season":
+        """Crée une instance de Season à partir d'une année (2025) ou d'un code (2025/2026, 2025-2026, 25/26)."""
+        raw = value.strip()
+        if raw.isdigit() and len(raw) == 4:
+            return cls(start_year=int(raw))
+        sep = "/" if "/" in raw else "-" if "-" in raw else None
+        if sep is not None:
+            parts = raw.split(sep)
+            if len(parts) == 2 and all(p.isdigit() for p in parts):
+                s_part, e_part = parts
+                if len(s_part) == 2 and len(e_part) == 2:
+                    s_year, e_year = 2000 + int(s_part), 2000 + int(e_part)
+                    if e_year == s_year + 1:
+                        return cls(start_year=s_year)
+                elif len(s_part) == 4 and len(e_part) == 4:
+                    s_year, e_year = int(s_part), int(e_part)
+                    if e_year == s_year + 1:
+                        return cls(start_year=s_year)
+        raise ValueError(f"Code de saison invalide: {value!r}")
 
     def __str__(self) -> str:
         return self.code

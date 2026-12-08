@@ -114,13 +114,18 @@ class EntityDirectoryCodeParser(HttpDocumentParser[EntityRecord]):
                         logger.info(f"Critical: No matching record found for non departmental entity: {name} ({code})")
                     else:
                         logger.info(f"Warning: No matching record found for department entity: {name} ({code})")
-                elif entity_type != record.entity_type:
+                elif entity_type != record.entity_type and record.num_ffvb is not None:
+                    continue
+                elif entity_type != record.entity_type and not (
+                    code in {"020", "999"} or code.startswith(("97", "98"))
+                ):
                     logger.warning(
                         f"Warning: Entity type mismatch for {name} ({code}): expected {entity_type}, found {record.entity_type}"
                     )
                 else:
-                    logger.info(f"Info: Enriching entity {record.name} ({record.code_ffvb}) with code {code}")
-                    record.enrich(num_ffvb=code)
+                    if record.num_ffvb is None:
+                        logger.info(f"Info: Enriching entity {record.name} ({record.code_ffvb}) with code {code}")
+                        record.enrich(num_ffvb=code)
 
 
 class EntityDirectoryParser(HttpDocumentParser[EntityRecord]):
@@ -153,9 +158,12 @@ class EntityDirectoryParser(HttpDocumentParser[EntityRecord]):
         soup = self.get_soup(document)
 
         fiche_data: dict[str, Any] = self.extract_fiche(soup, record.entity_type)
-        parents: list[str] = self.extract_parent(soup, record.entity_type)
+        related: list[str] = self.extract_related(soup, record.entity_type)
         clubs: list[str] = self.extract_clubs(soup)
-        record.enrich(**fiche_data, parents_code=parents, clubs_code=clubs)
+        if record.entity_type == Echelon.DEPARTEMENTAL:
+            record.enrich(**fiche_data, parents_code=related, clubs_code=clubs)
+        else:
+            record.enrich(**fiche_data, children_codes=related, clubs_code=clubs)
 
     def extract_fiche(self, soup: BeautifulSoup, entity_type: Echelon) -> dict[str, Any]:
         """Extract the entity contacts, address and president."""
@@ -208,26 +216,31 @@ class EntityDirectoryParser(HttpDocumentParser[EntityRecord]):
             "president": president or None,
         }
 
-    def extract_parent(self, soup: BeautifulSoup, entity_type: Echelon) -> list[str]:
-        """Extract the parent entity code from the entity directory page."""
+    def extract_related(self, soup: BeautifulSoup, entity_type: Echelon) -> list[str]:
+        """Extract parent league (2 digits) for committees or child committees (3 digits) for leagues."""
         try:
             heading: Tag = self.find_heading(soup, self.data[entity_type]["parent_heading"])
         except ValueError:
-            logger.warning(f"Parent heading not found for entity type {entity_type}")
+            logger.warning(f"Parent/child heading not found for entity type {entity_type}")
             return []
         table = heading.find_parent("table")
 
         if table is None:
-            raise ValueError("Parent table not found")
+            raise ValueError("Related entity table not found")
 
-        parents: list[str] = []
+        pattern = r"^\d{2}$" if entity_type == Echelon.DEPARTEMENTAL else r"^\d{3}$"
+        related: list[str] = []
         for row in table.find_all("tr"):
             cell = row.find("td", class_="liensuite4_gd", align="center")
             code = self.clean_text(cell)
-            if not code or not re.match(r"^\d{3}$", code):
+            if not code or not re.match(pattern, code):
                 continue
-            parents.append(code)
-        return parents
+            related.append(code)
+        return related
+
+    def extract_parent(self, soup: BeautifulSoup, entity_type: Echelon) -> list[str]:
+        """Backward-compatible wrapper returning related entity codes."""
+        return self.extract_related(soup, entity_type)
 
     def extract_clubs(self, soup: BeautifulSoup) -> list[str]:
         """Extract all club codes from the entity directory page."""

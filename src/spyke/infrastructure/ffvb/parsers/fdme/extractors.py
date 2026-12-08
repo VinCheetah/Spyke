@@ -346,9 +346,29 @@ def _clean_licence(val: str | None) -> str | None:
     return cleaned
 
 
-def _y_bucket(y: float, step: float = 3.0) -> float:
-    """Bucket a PDF Y coordinate to absorb tiny font baseline offsets (< 1pt)."""
-    return round(y / step) * step
+def _cluster_rows_by_y(
+    items: Sequence[tuple[float, float, str]],
+    *,
+    tolerance: float = 1.8,
+) -> list[tuple[float, list[tuple[float, str]]]]:
+    """Group ``(x, y, txt)`` tokens into visual rows top-to-bottom without bucket-boundary splits."""
+    if not items:
+        return []
+    ordered = sorted(items, key=lambda item: (-item[1], item[0]))
+    rows: list[tuple[float, list[tuple[float, str]]]] = []
+    anchor_y = ordered[0][1]
+    current: list[tuple[float, str]] = [(ordered[0][0], ordered[0][2])]
+    for x, y, txt in ordered[1:]:
+        if abs(anchor_y - y) <= tolerance:
+            current.append((x, txt))
+        else:
+            current.sort(key=lambda cell: cell[0])
+            rows.append((anchor_y, current))
+            anchor_y = y
+            current = [(x, txt)]
+    current.sort(key=lambda cell: cell[0])
+    rows.append((anchor_y, current))
+    return rows
 
 
 def _parse_roster_rows(
@@ -361,31 +381,22 @@ def _parse_roster_rows(
     jersey_max_x = ROSTER_LEFT_JERSEY_MAX_X if is_left else ROSTER_RIGHT_JERSEY_MAX_X
     name_max_x = ROSTER_LEFT_NAME_MAX_X if is_left else ROSTER_RIGHT_NAME_MAX_X
 
-    # Preserve stream Y order while grouping cells belonging to the same row.
-    rows_by_y: dict[float, dict[str, str]] = {}
-    row_order: list[float] = []
-    for x, y, txt in row_tokens:
-        y_key = _y_bucket(y, 2.5)
-        row = rows_by_y.get(y_key)
-        if row is None:
-            row = {}
-            rows_by_y[y_key] = row
-            row_order.append(y_key)
-        if x <= jersey_max_x:
-            row["jersey"] = txt
-        elif x <= name_max_x:
-            row["name"] = txt
-        else:
-            row["licence"] = txt
-
+    clustered = _cluster_rows_by_y(row_tokens, tolerance=1.8)
     players: list[PlayerRecord] = []
     seen: set[tuple[str | None, str, str | None]] = set()
     captain_jersey: str | None = None
 
-    for y_key in row_order:
-        row = rows_by_y[y_key]
+    for y_key, cells in clustered:
+        row: dict[str, str] = {}
+        for x, txt in cells:
+            if x <= jersey_max_x:
+                row["jersey"] = txt
+            elif x <= name_max_x:
+                row["name"] = txt
+            else:
+                row["licence"] = txt
         name = row.get("name")
-        if not name:
+        if not name or name in ("Nom Prénom", "NOM Prénom"):
             continue
         jersey = row.get("jersey")
         licence = _clean_licence(row.get("licence"))
@@ -415,26 +426,17 @@ def _parse_official_rows(row_tokens: list[TextToken], *, is_left: bool) -> list[
     role_max_x = ROSTER_LEFT_JERSEY_MAX_X if is_left else ROSTER_RIGHT_JERSEY_MAX_X
     name_max_x = ROSTER_LEFT_NAME_MAX_X if is_left else ROSTER_RIGHT_NAME_MAX_X
 
-    rows_by_y: dict[float, dict[str, str]] = {}
-    row_order: list[float] = []
-    for x, y, txt in row_tokens:
-        y_key = _y_bucket(y, 2.5)
-        row = rows_by_y.get(y_key)
-        if row is None:
-            row = {}
-            rows_by_y[y_key] = row
-            row_order.append(y_key)
-        if x <= role_max_x:
-            row["role"] = txt.upper().rstrip(".")
-        elif x <= name_max_x:
-            row["name"] = txt
-        else:
-            row["licence"] = txt
-
     coaches: list[CoachRecord] = []
     seen: set[tuple[str, str, str | None]] = set()
-    for y_key in row_order:
-        row = rows_by_y[y_key]
+    for _y_key, cells in _cluster_rows_by_y(row_tokens, tolerance=1.8):
+        row: dict[str, str] = {}
+        for x, txt in cells:
+            if x <= role_max_x:
+                row["role"] = txt.upper().rstrip(".")
+            elif x <= name_max_x:
+                row["name"] = txt
+            else:
+                row["licence"] = txt
         name = row.get("name")
         role = row.get("role")
         if not name or not role:
@@ -473,7 +475,7 @@ def extract_rosters(
             if txt == "N°" and y >= 310.0:
                 section = "PLAYERS"
             continue
-        if txt == "N°" and y >= 310.0:
+        if txt in ("N°", "Nom Prénom", "Licence") and y >= 310.0:
             continue
         if txt == "LIBEROS":
             section = "LIBEROS"
@@ -563,18 +565,16 @@ def _mark_liberos_on_roster(players: list[PlayerRecord], liberos: list[PlayerRec
 
 def extract_referees(tokens: StreamTokens) -> list[RefereeRecord]:
     """Extract all match officials from the APPROBATION / Arbitres section."""
-    rows_by_y: dict[float, list[tuple[float, str]]] = {}
-    for x, y, txt in tokens.texts:
-        if 125.0 <= x <= 420.0 and 55.0 <= y <= 152.0:
-            if txt in ("APPROBATION", "Arbitres", "Juges", "Lignes"):
-                continue
-            y_key = _y_bucket(y, 3.0)
-            rows_by_y.setdefault(y_key, []).append((x, txt))
+    ref_tokens: list[TextToken] = [
+        (x, y, txt)
+        for x, y, txt in tokens.texts
+        if 125.0 <= x <= 420.0
+        and 55.0 <= y <= 152.0
+        and txt not in ("APPROBATION", "Arbitres", "Juges", "Lignes")
+    ]
 
     referees: list[RefereeRecord] = []
-    # Process top-to-bottom (descending FPDF Y).
-    for y_key in sorted(rows_by_y.keys(), reverse=True):
-        cells = sorted(rows_by_y[y_key], key=lambda item: item[0])
+    for y_key, cells in _cluster_rows_by_y(ref_tokens, tolerance=1.8):
         role: RoleReferee | None = None
         name: str | None = None
         entity: str | None = None
@@ -646,7 +646,7 @@ def _parse_int(val: str | None) -> int | None:
 def extract_results(tokens: StreamTokens) -> ResultsData:
     """Extract RESULTATS summary table, REMARQUES, and SANCTIONS."""
     res = ResultsData()
-    res_rows: dict[float, list[tuple[float, str]]] = {}
+    res_tokens: list[TextToken] = []
     rem_tokens: list[TextToken] = []
     sanc_tokens: list[TextToken] = []
 
@@ -654,8 +654,7 @@ def extract_results(tokens: StreamTokens) -> ResultsData:
         if 422.0 <= x <= 568.0 and 55.0 <= y <= 165.0:
             if txt in ("RESULTATS", "G"):
                 continue
-            y_key = _y_bucket(y, 2.5)
-            res_rows.setdefault(y_key, []).append((x, txt))
+            res_tokens.append((x, y, txt))
         elif 130.0 <= x <= 568.0 and 170.0 <= y <= 235.0:
             if txt != "REMARQUES":
                 rem_tokens.append((x, y, txt))
@@ -672,8 +671,7 @@ def extract_results(tokens: StreamTokens) -> ResultsData:
 
     # Parse RESULTATS top-to-bottom (descending FPDF Y).
     in_time_row = False
-    for y_key in sorted(res_rows.keys(), reverse=True):
-        cells = sorted(res_rows[y_key], key=lambda item: item[0])
+    for _y_key, cells in _cluster_rows_by_y(res_tokens, tolerance=1.8):
         joined = " ".join(c[1] for c in cells)
 
         if "Début" in joined and "Fin" in joined:
@@ -762,13 +760,8 @@ def extract_results(tokens: StreamTokens) -> ResultsData:
 
 def _parse_sanctions(sanc_tokens: list[TextToken]) -> list[SanctionRecord]:
     """Parse any rows present in the SANCTIONS table."""
-    rows_by_y: dict[float, list[tuple[float, str]]] = {}
-    for x, y, txt in sanc_tokens:
-        rows_by_y.setdefault(_y_bucket(y, 2.5), []).append((x, txt))
-
     sanctions: list[SanctionRecord] = []
-    for y_key in sorted(rows_by_y.keys(), reverse=True):
-        cells = sorted(rows_by_y[y_key], key=lambda item: item[0])
+    for _y_key, cells in _cluster_rows_by_y(sanc_tokens, tolerance=1.8):
         sanction_type: TypeSanction | None = None
         player_jersey: str | None = None
         team: str | None = None
@@ -919,12 +912,14 @@ def _extract_panel(tokens: StreamTokens, panel: SetPanelGeometry) -> _ParsedPane
     for row_idx in sorted(timeout_rows.keys()):
         data.timeouts.append(timeout_rows[row_idx])
 
-    # Assemble substitutions in position order (I..VI).
+    # Assemble substitutions in position order (I..VI), ensuring chronological score order.
     for col_idx in sorted(sub_players.keys()):
         sub_jersey = sub_players[col_idx]
         starter_jersey = data.formation.get(col_idx)
         sc1 = sub_score1.get(col_idx)
         sc2 = sub_score2.get(col_idx)
+        if sc1 is not None and sc2 is not None and (sc1[0] + sc1[1]) > (sc2[0] + sc2[1]):
+            sc1, sc2 = sc2, sc1
         is_closed = col_idx in sub_circle_cols or sc2 is not None
 
         data.replacements.append(
@@ -970,12 +965,18 @@ def _extract_panel(tokens: StreamTokens, panel: SetPanelGeometry) -> _ParsedPane
 def _merge_set5_panels(p1: _ParsedPanel, p3: _ParsedPanel) -> _ParsedPanel:
     """Merge Set 5 Panel 1 (pre-switch) and Panel 3 (post-switch) for the same team.
 
-    Panel 1 carries ``begin_time``, ``first_server`` (S/R), and pre-switch timeouts.
+    Panel 1 carries ``begin_time``, ``first_server`` (S/R), pre-switch timeouts,
+    and sometimes the ``CIRCLE`` for ``final_service_position``.
     Panel 3 carries the complete post-switch formations, substitutions, service
     turns, ``court_switch_score``, and post-switch timeouts.
     """
     merged_data = p3.team_data if (p3.team_data.formation or p3.team_data.services) else p1.team_data
     merged_data.first_server = p1.first_server
+    merged_data.had_initial_x = p3.team_data.had_initial_x or p1.team_data.had_initial_x
+    if merged_data.final_service_position is None:
+        merged_data.final_service_position = p1.team_data.final_service_position
+    if not merged_data.replacements and p1.team_data.replacements:
+        merged_data.replacements = list(p1.team_data.replacements)
     combined_timeouts = list(p1.team_data.timeouts) + list(p3.team_data.timeouts)
     merged_data.timeouts = combined_timeouts
     return _ParsedPanel(
@@ -1021,7 +1022,14 @@ def extract_sets(
         court_switch_score: tuple[int, int] | None = None
         if box_num == 5 and len(extracted) == 3:
             merged_p1 = _merge_set5_panels(extracted[0], extracted[2])
-            court_switch_score = merged_p1.court_switch_score
+            if merged_p1.court_switch_score is not None:
+                # Panel 3 header prints ``Pts <Panel3_team>:<Panel2_team>``; orient to (Home, Away).
+                p3_is_home = (
+                    (merged_p1.team_label == "A" and hdr.left_is_team_a)
+                    or (merged_p1.team_label == "B" and not hdr.left_is_team_a)
+                )
+                sw_p3, sw_p2 = merged_p1.court_switch_score
+                court_switch_score = (sw_p3, sw_p2) if p3_is_home else (sw_p2, sw_p3)
             extracted = [merged_p1, extracted[1]]
 
         panel_a: _ParsedPanel | None = None

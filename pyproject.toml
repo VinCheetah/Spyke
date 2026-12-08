@@ -25,6 +25,9 @@ dependencies = [
     "html5>=0.0.9",
     "html5lib>=1.1",
     "pycurl>=7.49.0",
+    "fastapi>=0.165.0",
+    "uvicorn>=0.55.0",
+    "pillow>=13.0.0",
 ]
 
 [dependency-groups]
