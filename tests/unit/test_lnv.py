@@ -1027,29 +1027,41 @@ def test_lnv_fallback_rally_reconstruction_rotations_and_broken_winner_flag() ->
 
 def test_dataproject_attack_exc_dot_and_url_cleanup() -> None:
     """Ensure ``Exc.`` vs ``% Exc.`` headers map to att_points/att_pct and ``&#39;;`` is stripped from match URLs."""
-    comp_html = """
-    <div id="RADLIST_Matches">
-      <input id="RADLIST_Matches_ctrl0_HF_MatchDatetime" value="03/10/2026 - 20:00" />
-      <span id="RADLIST_Matches_ctrl0_LBL_HomeTeamName">VBC CHAMALIERES</span>
-      <span id="RADLIST_Matches_ctrl0_LBL_GuestTeamName">SAINT DIE VB</span>
-      <input id="RADLIST_Matches_ctrl0_HF_WonSetHome" value="3" />
-      <input id="RADLIST_Matches_ctrl0_HF_WonSetGuest" value="2" />
-      <div onclick="window.location.href=&#39;MatchStatistics.aspx?mID=9613&amp;ID=135&amp;CID=316&amp;PID=193&amp;type=LegList&#39;;">Stats</div>
-    </div>
-    """
+    comp_html = (
+        '<div id="RADLIST_Matches">'
+        '<input id="RADLIST_Matches_ctrl0_HF_MatchDatetime" value="03/10/2026 - 20:00" />'
+        '<span id="RADLIST_Matches_ctrl0_LBL_HomeTeamName">VBC CHAMALIERES</span>'
+        '<span id="RADLIST_Matches_ctrl0_LBL_GuestTeamName">SAINT DIE VB</span>'
+        '<input id="RADLIST_Matches_ctrl0_HF_WonSetHome" value="3" />'
+        '<input id="RADLIST_Matches_ctrl0_HF_WonSetGuest" value="2" />'
+        '<div onclick="window.location.href=&#39;MatchStatistics.aspx?'
+        'mID=9613&amp;ID=135&amp;CID=316&amp;PID=193&amp;type=LegList&#39;;">Stats</div>'
+        "</div>"
+    )
     refs = parse_competition_matches(comp_html, comp_id=135, pid=193)
     assert len(refs) == 1
-    assert refs[0].url == "https://lnv-web.dataproject.com/MatchStatistics.aspx?mID=9613&ID=135&CID=316&PID=193&type=LegList"
+    assert refs[0].url == (
+        "https://lnv-web.dataproject.com/MatchStatistics.aspx?mID=9613&ID=135&CID=316&PID=193&type=LegList"
+    )
 
     stats_html = """
     <div id="RG_HomeTeam">
       <table class="rgMasterTable">
         <thead>
-          <tr><th></th><th></th><th colspan="2">POINTS</th><th colspan="5">Attaque</th><th colspan="1">BLK</th></tr>
-          <tr><th></th><th></th><th>Tot</th><th>BP</th><th>Tot</th><th>Err</th><th>Blk</th><th>Exc.</th><th>% Exc.</th><th>Pts</th></tr>
+          <tr>
+            <th></th><th></th><th colspan="2">POINTS</th>
+            <th colspan="5">Attaque</th><th colspan="1">BLK</th>
+          </tr>
+          <tr>
+            <th></th><th></th><th>Tot</th><th>BP</th>
+            <th>Tot</th><th>Err</th><th>Blk</th><th>Exc.</th><th>% Exc.</th><th>Pts</th>
+          </tr>
         </thead>
         <tbody>
-          <tr><td>1</td><td>WILLIAMS KAYLA</td><td>13</td><td>9</td><td>20</td><td>2</td><td>2</td><td>8</td><td>40 %</td><td>3</td></tr>
+          <tr>
+            <td>1</td><td>WILLIAMS KAYLA</td><td>13</td><td>9</td>
+            <td>20</td><td>2</td><td>2</td><td>8</td><td>40 %</td><td>3</td>
+          </tr>
         </tbody>
       </table>
     </div>

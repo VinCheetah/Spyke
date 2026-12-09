@@ -201,7 +201,7 @@ def map_lnv_position_to_role(raw_pos: str | None) -> RolePlayer | None:
     for key, role in _POSITION_ROLE_MAP.items():
         if key in norm:
             return role
-    if "RECEPT" in norm or "R4" in norm or "OUTSIDE" in norm or "WING" in norm or "SPIKER" in norm or "RECEIVER" in norm:
+    if any(tok in norm for tok in ("RECEPT", "R4", "OUTSIDE", "WING", "SPIKER", "RECEIVER")):
         return RolePlayer.RECEPTIONNEUR_ATTAQUANT
     if "CENTR" in norm or "MIDDLE" in norm:
         return RolePlayer.CENTRAL
