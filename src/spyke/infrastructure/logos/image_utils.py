@@ -566,12 +566,16 @@ def save_club_logo_file(
     *,
     data_dir: Path | None = None,
 ) -> str:
-    """Persist validated image bytes for a club, removing stale extensions."""
+    """Persist validated image bytes for a club atomically, then remove stale extensions."""
     directory = club_logos_dir(data_dir)
-    for old in directory.glob(f"{code_ffvb}.*"):
-        old.unlink(missing_ok=True)
     filename = f"{code_ffvb}.{meta.ext}"
-    (directory / filename).write_bytes(data)
+    target = directory / filename
+    tmp = directory / f".{filename}.tmp"
+    tmp.write_bytes(data)
+    tmp.replace(target)
+    for old in directory.glob(f"{code_ffvb}.*"):
+        if old.name != filename:
+            old.unlink(missing_ok=True)
     return filename
 
 
@@ -592,29 +596,109 @@ def _origin_referer(url: str) -> str | None:
     return None
 
 
+def is_safe_public_url(url: str) -> bool:
+    """Return True if ``url`` is an http(s) URL not targeting localhost or private/reserved IPs."""
+    import ipaddress
+    import socket
+
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower().strip(".")
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return not (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        )
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return True  # Let httpx handle DNS errors or mocked test transports
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        try:
+            ip_obj = ipaddress.ip_address(sockaddr[0])
+        except ValueError:
+            continue
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            return False
+    return True
+
+
+async def _read_bounded_async(resp: httpx.Response, max_bytes: int = MAX_LOGO_BYTES) -> bytes | None:
+    buf = bytearray()
+    async for chunk in resp.aiter_bytes(64 * 1024):
+        if chunk:
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                return None
+    return bytes(buf)
+
+
+def _read_bounded_sync(resp: httpx.Response, max_bytes: int = MAX_LOGO_BYTES) -> bytes | None:
+    buf = bytearray()
+    for chunk in resp.iter_bytes(64 * 1024):
+        if chunk:
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                return None
+    return bytes(buf)
+
+
 async def async_download_image(
     client: httpx.AsyncClient,
     url: str,
 ) -> tuple[bytes, ImageMetadata] | None:
-    """Download an image URL and return bytes + validated metadata, or None."""
+    """Download an image URL with bounded streaming and return bytes + validated metadata, or None."""
+    if not is_safe_public_url(url):
+        return None
     req_headers = {"Accept": _IMAGE_ACCEPT_HEADER}
     try:
-        resp = await client.get(url, headers=req_headers)
-        if resp.status_code == 403 and (ref := _origin_referer(url)):
-            resp = await client.get(url, headers={**req_headers, "Referer": ref})
+        async with client.stream("GET", url, headers=req_headers) as resp:
+            if resp.status_code == 403 and (ref := _origin_referer(url)):
+                pass
+            elif resp.status_code >= 400:
+                return None
+            else:
+                data = await _read_bounded_async(resp)
+                if data is None:
+                    return None
+                meta = inspect_image_bytes(data, resp.headers.get("content-type"))
+                return (data, meta) if meta is not None else None
+        ref = _origin_referer(url)
+        if not ref:
+            return None
+        async with client.stream("GET", url, headers={**req_headers, "Referer": ref}) as resp:
+            if resp.status_code >= 400:
+                return None
+            data = await _read_bounded_async(resp)
+            if data is None:
+                return None
+            meta = inspect_image_bytes(data, resp.headers.get("content-type"))
+            return (data, meta) if meta is not None else None
     except httpx.HTTPError:
         return None
-    if resp.status_code >= 400:
-        return None
-    data = resp.content
-    meta = inspect_image_bytes(data, resp.headers.get("content-type"))
-    if meta is None:
-        return None
-    return data, meta
 
 
 def download_image_sync(url: str, *, timeout: float = 12.0) -> tuple[bytes, ImageMetadata] | None:
-    """Synchronous helper to download and validate one logo URL."""
+    """Synchronous helper to download and validate one logo URL with SSRF guard and size cap."""
+    if not is_safe_public_url(url):
+        return None
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -623,15 +707,27 @@ def download_image_sync(url: str, *, timeout: float = 12.0) -> tuple[bytes, Imag
     }
     try:
         with httpx.Client(headers=headers, follow_redirects=True, timeout=timeout) as client:
-            resp = client.get(url)
-            if resp.status_code == 403 and (ref := _origin_referer(url)):
-                resp = client.get(url, headers={"Referer": ref})
+            with client.stream("GET", url) as resp:
+                if resp.status_code == 403 and _origin_referer(url):
+                    need_retry = True
+                elif resp.status_code >= 400:
+                    return None
+                else:
+                    need_retry = False
+                    data = _read_bounded_sync(resp)
+                    if data is None:
+                        return None
+                    meta = inspect_image_bytes(data, resp.headers.get("content-type"))
+                    return (data, meta) if meta is not None else None
+            if need_retry and (ref := _origin_referer(url)):
+                with client.stream("GET", url, headers={"Referer": ref}) as resp:
+                    if resp.status_code >= 400:
+                        return None
+                    data = _read_bounded_sync(resp)
+                    if data is None:
+                        return None
+                    meta = inspect_image_bytes(data, resp.headers.get("content-type"))
+                    return (data, meta) if meta is not None else None
     except httpx.HTTPError:
         return None
-    if resp.status_code >= 400:
-        return None
-    data = resp.content
-    meta = inspect_image_bytes(data, resp.headers.get("content-type"))
-    if meta is None:
-        return None
-    return data, meta
+    return None

@@ -90,8 +90,7 @@ def reclassify_pools_in_db(session: Session) -> dict[str, int]:
         )
         txt = f"{comp_name} {pool.name}".upper()
         has_explicit_fmt = any(
-            tok in txt
-            for tok in ("2X2", "3X3", "4X4", "6X6", "2/2", "3/3", "4/4", "6/6", "2*2", "3*3", "4*4", "6*6")
+            tok in txt for tok in ("2X2", "3X3", "4X4", "6X6", "2/2", "3/3", "4/4", "6/6", "2*2", "3*3", "4*4", "6*6")
         )
         p_matches = matches_by_pool.get(pool.id, [])
         match_scores = [(hs, as_, sets_by_match.get(m_id, [])) for m_id, hs, as_ in p_matches]

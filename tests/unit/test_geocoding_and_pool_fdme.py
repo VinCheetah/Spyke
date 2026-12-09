@@ -16,7 +16,7 @@ from spyke.application.imports.pool_fdme import PoolFdmeImporter
 from spyke.domain.enums import Category, Echelon, Gender, GeocodingPrecision
 from spyke.domain.rules.competition_info import determine_category, determine_gender
 from spyke.infrastructure.database.base import Base
-from spyke.infrastructure.database.models.models import AddressModel, DatabaseFacetStateModel, PoolModel, VenueModel
+from spyke.infrastructure.database.models.models import AddressModel, DatabaseLayerStateModel, PoolModel, VenueModel
 from spyke.infrastructure.database.session import init_database, reset_database
 from spyke.infrastructure.ffvb.client import FfvbClient
 from spyke.infrastructure.ffvb.dto import ClubRecord, CompetitionRecord, EntityRecord, PoolHeaderRecord, PouleRecord
@@ -86,12 +86,15 @@ def test_parse_pool_header_bytes_extracts_category_and_gender() -> None:
 
     # Unconfigured placeholder '-' returns None
     blank_bytes = _build_synthetic_pool_fdme_pdf(comp_name="-", cat_gender="| MIXTE", pool_code="11M")
-    assert FdmeParser().parse_pool_header_bytes(
-        blank_bytes,
-        season_code="2025/2026",
-        entity_code="LIPL",
-        pool_code="11M",
-    ) is None
+    assert (
+        FdmeParser().parse_pool_header_bytes(
+            blank_bytes,
+            season_code="2025/2026",
+            entity_code="LIPL",
+            pool_code="11M",
+        )
+        is None
+    )
 
 
 def test_ingestion_applies_pool_headers_from_3char_fdme() -> None:
@@ -192,13 +195,9 @@ def test_ban_geocoder_and_geocoding_service_end_to_end() -> None:
                     )
                 elif "MELUN" in line and len(parts) == 2:
                     # Only succeeds when CEDEX postcode (77007) is relaxed in Tier 2b
-                    rows.append(
-                        f"{rid},q,,2.660,48.539,0.87,Melun 77000,municipality,77000,Melun,77288,ok"
-                    )
+                    rows.append(f"{rid},q,,2.660,48.539,0.87,Melun 77000,municipality,77000,Melun,77288,ok")
                 elif "JEAN ROUSSEAU" in line or "ANGERS" in line:
-                    rows.append(
-                        f"{rid},q,,-0.551,47.478,0.88,Angers 49000,municipality,49000,Angers,49007,ok"
-                    )
+                    rows.append(f"{rid},q,,-0.551,47.478,0.88,Angers 49000,municipality,49000,Angers,49007,ok")
             return httpx.Response(200, text="\n".join(rows) + "\n")
         return httpx.Response(404)
 
@@ -308,8 +307,7 @@ def test_geocoding_auxiliary_cache_survives_reset_and_retry_failed(tmp_path: Pat
                     )
                 elif fail_resolved_on_second_run and "RUE MYSTERE" in line:
                     rows.append(
-                        f"{rid},q,44000,-1.55362,47.21837,0.92,1 Rue Mystère Nantes,"
-                        "street,44000,Nantes,44109,ok"
+                        f"{rid},q,44000,-1.55362,47.21837,0.92,1 Rue Mystère Nantes,street,44000,Nantes,44109,ok"
                     )
             return httpx.Response(200, text="\n".join(rows) + "\n")
         return httpx.Response(404)
@@ -338,7 +336,7 @@ def test_geocoding_auxiliary_cache_survives_reset_and_retry_failed(tmp_path: Pat
             assert rep1.addresses_geocoded == 1
             assert rep1.addresses_failed == 1
             assert rep1.venues_synced_from_address == 1
-            st_geo = session.scalar(select(DatabaseFacetStateModel).where(DatabaseFacetStateModel.facet == "geocoding"))
+            st_geo = session.scalar(select(DatabaseLayerStateModel).where(DatabaseLayerStateModel.layer == "geocoding"))
             assert st_geo is not None
             assert st_geo.details["addresses_geocoded"] == 1
             assert cache_store.stats()["geocode_ok"] >= 1

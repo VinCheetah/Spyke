@@ -77,7 +77,7 @@ class AdressierParser(CsvParser[TeamRecord]):
             return []
 
         content = html.unescape(content)
-        reader = csv.reader(io.StringIO(content), delimiter=";")
+        reader = csv.reader(io.StringIO(content), delimiter=";", quoting=csv.QUOTE_NONE)
         teams: list[TeamRecord] = []
 
         for idx, row in enumerate(reader):

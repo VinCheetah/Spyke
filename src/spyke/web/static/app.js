@@ -52,7 +52,10 @@ function updateActiveNav(path) {
   });
 }
 
+let _routeGen = 0;
+
 async function route() {
+  const gen = ++_routeGen;
   if (typeof activeCleanup === "function") {
     try {
       activeCleanup();
@@ -76,6 +79,7 @@ async function route() {
 
   try {
     await ensureAuthLoaded();
+    if (gen !== _routeGen) return;
     let cleanup = null;
     let m = null;
 
@@ -143,8 +147,19 @@ async function route() {
       root.innerHTML = `<div class="card empty-state"><h2>Page introuvable</h2><p>La route <code>${esc(path)}</code> n'existe pas.</p><a href="/" class="btn btn-primary" data-link>Retour à l'accueil</a></div>`;
     }
 
+    if (gen !== _routeGen) {
+      if (typeof cleanup === "function") {
+        try {
+          cleanup();
+        } catch {
+          // ignore stale cleanup
+        }
+      }
+      return;
+    }
     if (typeof cleanup === "function") activeCleanup = cleanup;
   } catch (err) {
+    if (gen !== _routeGen) return;
     root.innerHTML = `<div class="card empty-state"><h2>Impossible de charger la page</h2><p>${esc(err.message || err)}</p><a href="/" class="btn" data-link>Retour à l'accueil</a></div>`;
   }
 }
@@ -154,7 +169,7 @@ document.addEventListener("click", (ev) => {
   const link = ev.target.closest("a[data-link]");
   if (link && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
     const href = link.getAttribute("href");
-    if (href && href.startsWith("/")) {
+    if (href && href.startsWith("/") && !href.startsWith("//")) {
       ev.preventDefault();
       navigate(href);
     }

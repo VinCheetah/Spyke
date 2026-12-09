@@ -88,6 +88,8 @@ def create_app(
     data_dir: Path | None = None,
 ) -> FastAPI:
     """Create and configure the Spyke FastAPI web application."""
+    if settings.is_production and settings.secret_key == "dev-secret-key-change-in-production":
+        raise RuntimeError("SPYKE_SECRET_KEY doit être défini en production.")
     bound_engine = engine or get_engine(database_url)
     Base.metadata.create_all(
         bound_engine,
@@ -158,9 +160,7 @@ def create_app(
             if p_club_ids:
                 clubs_map = {
                     cl.id: club_public_logo_url(cl)
-                    for cl in session.scalars(
-                        select(ClubModel).where(ClubModel.id.in_(list(p_club_ids)))
-                    ).all()
+                    for cl in session.scalars(select(ClubModel).where(ClubModel.id.in_(list(p_club_ids)))).all()
                 }
                 for it in items:
                     cid = it.get("club_id")
@@ -191,11 +191,11 @@ def create_app(
         items = get_criteria_registry_summary()
         return {"count": len(items), "criteria": items}
 
-    @app.get("/api/db/facets")
-    def api_db_facets(session: DbSession) -> dict[str, Any]:
-        from spyke.application.database.facets import DatabaseFacetManager
+    @app.get("/api/db/layers")
+    def api_db_layers(session: DbSession) -> dict[str, Any]:
+        from spyke.application.database.layers import DatabaseLayerManager
 
-        return DatabaseFacetManager(session).get_all_facets()
+        return DatabaseLayerManager(session).get_all_layers()
 
     @app.get("/api/search")
     def api_search(
@@ -808,10 +808,16 @@ def create_app(
         if resolved is None:
             raise HTTPException(status_code=404, detail=f"Logo indisponible pour le club #{club_id}")
         file_path, mime = resolved
+        headers = {
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if mime == "image/svg+xml":
+            headers["Content-Security-Policy"] = "sandbox"
         return FileResponse(
             str(file_path),
             media_type=mime,
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers=headers,
         )
 
     @app.get("/api/{unknown:path}")

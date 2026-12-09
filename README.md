@@ -1,19 +1,35 @@
 # Spyke
 
-Spyke is a volleyball data collection, analysis and exploration platform.
+Plateforme de collecte, d'analyse statistique et d'exploration des données volleyball FFVB & LNV.
 
-## Archive des sources
+## Architecture des bases de données
 
-Les réponses brutes sont conservées dans `data/archive` par défaut. Le chemin
-est organisé par source, saison, entité et type de document :
+- **`data/archive/archive.db`** (`ArchiveService`) : archive brute des documents téléchargés (référentiels HTML, calendriers CSV, adressiers, PDF FDME, rapports LNV DataProject) indexés par clé et SHA-256.
+- **`data/cache/reference_cache.db`** (`ReferenceCacheStore`) : cache auxiliaire persistant (géocodage BAN/Nominatim, métadonnées clubs, décisions de logos) indépendant de la base principale afin de survivre aux réinitialisations.
+- **`data/spyke.db`** (SQLite WAL ou PostgreSQL via `SPYKE_DATABASE_URL`) : base canonique, tables analytiques, rôles joueurs, actualités et snapshots UI précalculés.
 
-```text
-data/archive/ffvb/2025-2026/LIIDF/calendars/<sha256>.csv
-data/archive/ffvb/2025-2026/LIIDF/clubs/<sha256>.json
-data/archive/fdme/2025-2026/LIIDF/matches/<sha256>.pdf
+## Commandes principales
+
+```bash
+# 1. Télécharger et archiver les données FFVB/LNV
+uv run spyke import -s 25/26 --all-entities
+
+# 2. Actualiser la base (incrémental : ingestion, géo, logos, stats, rôles, actus, précalcul UI)
+uv run spyke db refresh -s 25/26
+
+# 3. Inspecter l'état des couches de la base ou optimiser le WAL SQLite
+uv run spyke db layers
+uv run spyke db optimize --vacuum
+
+# 4. Lancer l'interface web interactive
+uv run spyke serve --open
 ```
 
-`RawArchive` stocke indifféremment les octets de documents PDF, CSV, HTML ou
-JSON. Le hash SHA-256 rend l'écriture idempotente et `SourceArchiveService`
-associe chaque fichier à ses métadonnées HTTP dans `source_document`.
+## Qualité & Tests
 
+```bash
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
+```

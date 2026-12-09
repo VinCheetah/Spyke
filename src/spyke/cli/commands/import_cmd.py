@@ -11,21 +11,8 @@ from dataclasses import dataclass, field
 from rich import box
 from rich.console import Console
 from rich.panel import Panel
-from rich.progress import (
-    BarColumn,
-    MofNCompleteColumn,
-    Progress,
-    ProgressColumn,
-    SpinnerColumn,
-    Task,
-    TaskID,
-    TaskProgressColumn,
-    TextColumn,
-    TimeElapsedColumn,
-    TimeRemainingColumn,
-)
-from rich.table import Column, Table
-from rich.text import Text
+from rich.progress import Progress, TaskID
+from rich.table import Table
 
 from spyke.application.imports.adressier import AdressierImporter
 from spyke.application.imports.calendar import CalendarImporter
@@ -53,6 +40,14 @@ from spyke.cli.args import (
 )
 from spyke.cli.shared.arg_resolver import resolve_seasons
 from spyke.cli.shared.output_formatting import max_show
+from spyke.cli.shared.progress import (
+    StageProgressTracker,
+    format_duration,
+    format_rate,
+)
+from spyke.cli.shared.progress import (
+    make_progress as _make_shared_progress,
+)
 from spyke.config import settings
 from spyke.domain.entities.organisation import Season
 from spyke.domain.enums import ArchiveMode, Echelon
@@ -88,74 +83,10 @@ IMPORT_STEPS = (
 )
 
 
-def format_duration(seconds: float) -> str:
-    """Formate une durée de façon lisible, y compris pour les tâches rapides."""
-    seconds = max(0.0, seconds)
-    if seconds < 1:
-        return f"{seconds * 1000:.0f} ms"
-    total_seconds = int(seconds)
-    minutes, remaining = divmod(total_seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"{hours} h {minutes:02d} min {remaining:02d} s"
-    if minutes:
-        return f"{minutes} min {remaining:02d} s"
-    return f"{remaining} s"
-
-
-def format_rate(count: int, duration: float, unit: str) -> str:
-    """Formate une cadence sans division par zéro."""
-    if count <= 0 or duration <= 0:
-        return f"0 {unit}/s"
-    rate = count / duration
-    value = f"{rate:.0f}" if rate >= 100 else f"{rate:.1f}" if rate >= 10 else f"{rate:.2f}"
-    return f"{value} {unit}/s"
-
-
-class _RateColumn(ProgressColumn):
-    """Affiche la cadence mesurée uniquement pendant l'exécution d'une tâche."""
-
-    def render(self, task: Task) -> Text:
-        if task.finished or task.speed is None or task.speed <= 0:
-            return Text("", justify="right")
-        return Text(f"{task.speed:.1f}/s", style="cyan", justify="right")
-
-
-class _RemainingColumn(ProgressColumn):
-    """Affiche le temps restant estimé uniquement tant que la tâche est en cours."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._inner = TimeRemainingColumn()
-
-    def render(self, task: Task) -> Text:
-        if task.finished:
-            return Text("")
-        remaining = self._inner.render(task)
-        text = remaining.plain.strip()
-        if not text or text == "-:--:--":
-            return Text("")
-        return Text.assemble(("< ", "dim"), remaining)
-
-
 @contextmanager
 def make_progress(output: Console) -> Generator[Progress, None, None]:
     """Construit la présentation alignée et épurée des étapes d'import."""
-    progress = Progress(
-        SpinnerColumn(finished_text="[green]✓[/green]"),
-        TextColumn("{task.description}", table_column=Column(width=16, no_wrap=True)),
-        BarColumn(bar_width=24, complete_style="cyan", finished_style="green"),
-        MofNCompleteColumn(),
-        TaskProgressColumn(),
-        _RateColumn(),
-        TimeElapsedColumn(),
-        _RemainingColumn(),
-        TextColumn("{task.fields[detail]}"),
-        console=output,
-        refresh_per_second=10,
-        transient=False,
-    )
-    with progress:
+    with _make_shared_progress(output, label_width=20) as progress:
         yield progress
 
 
@@ -368,6 +299,7 @@ def render_acquisition_breakdown(
     clubs_summary: DocumentBatchSummary | None,
     competitions_summary: DocumentBatchSummary | None,
     calendar_results: list[CalendarDownloadResult],
+    pool_fdme_summary: DocumentBatchSummary | None = None,
     adressier_summary: DocumentBatchSummary | None,
 ) -> None:
     """Affiche un tableau consolidé des statuts de téléchargement/cache par phase."""
@@ -377,9 +309,7 @@ def render_acquisition_breakdown(
         if summary is None or not summary.results:
             return
         counts = summary.counts
-        cached = counts.get(DocumentDownloadStatus.CACHED, 0) + counts.get(
-            DocumentDownloadStatus.SKIPPED_IMMUTABLE, 0
-        )
+        cached = counts.get(DocumentDownloadStatus.CACHED, 0) + counts.get(DocumentDownloadStatus.SKIPPED_IMMUTABLE, 0)
         updated = counts.get(DocumentDownloadStatus.UPDATED, 0)
         unchanged = counts.get(DocumentDownloadStatus.UNCHANGED, 0)
         errors = (
@@ -434,6 +364,7 @@ def render_acquisition_breakdown(
         cal_rate = f"{cal_fetched_count / cal_fetched_time:.1f} exp/s" if cal_fetched_time > 0 else "cache O(1)"
         rows.append(("Calendriers CSV", f"{len(calendar_results):,}", " · ".join(cal_details), cal_rate))
 
+    add_doc_row("Poules (en-têtes FDME)", pool_fdme_summary)
     add_doc_row("Adressiers (équipes)", adressier_summary)
 
     if not rows:
@@ -532,9 +463,7 @@ def _run_entities_stage(
         records = importer.get_filtered_entities(selected_entity_codes, all_entities)
         importer.enrich_entities_codes(records)
         eligible = sum(
-            1
-            for e in records
-            if e.entity_type in (Echelon.REGIONAL, Echelon.DEPARTEMENTAL) and e.num_ffvb is not None
+            1 for e in records if e.entity_type in (Echelon.REGIONAL, Echelon.DEPARTEMENTAL) and e.num_ffvb is not None
         )
         progress.update(task_id, total=max(1, eligible), completed=0, detail="[dim]annuaires...[/dim]")
         tracker = LiveStageTracker(progress=progress, task_id=task_id, total=max(1, eligible))
@@ -649,16 +578,16 @@ def _run_adressier_stage(
     _update_overall_detail(progress, overall_task_id, "Équipes")
     build_tasks_fn = getattr(importer, "build_tasks", None)
     client_endpoints = getattr(getattr(importer, "client", None), "endpoints", None)
+    built_tasks = None
     if callable(build_tasks_fn) and client_endpoints is not None:
-        planned = len(
-            importer.build_tasks(
-                entities,
-                competitions,
-                seasons,
-                endpoint=client_endpoints.clubs_adressier,
-                timeout=settings.ffvb_export_timeout,
-            )
+        built_tasks = importer.build_tasks(
+            entities,
+            competitions,
+            seasons,
+            endpoint=client_endpoints.clubs_adressier,
+            timeout=settings.ffvb_export_timeout,
         )
+        planned = len(built_tasks)
     else:
         planned = len(entities) * len(seasons)
 
@@ -678,6 +607,7 @@ def _run_adressier_stage(
             force=force,
             on_progress=tracker.on_document,
             on_telemetry=tracker.on_telemetry,
+            tasks=built_tasks,
         )
     except Exception:
         progress.update(task_id, description="[red]✗ Équipes[/red]")
@@ -739,7 +669,8 @@ def _run_pool_fdme_stage(
     client_endpoints = getattr(getattr(importer, "client", None), "endpoints", None)
     if client_endpoints is None:
         return {}, 0.0
-    planned = len(importer.build_tasks(competitions, matches, endpoint=client_endpoints.fdme))
+    built_tasks = importer.build_tasks(competitions, matches, endpoint=client_endpoints.fdme)
+    planned = len(built_tasks)
     if planned == 0:
         return {}, 0.0
     task_id = progress.add_task("[cyan]Poules[/cyan]", total=planned, detail="")
@@ -756,6 +687,7 @@ def _run_pool_fdme_stage(
             force=force,
             on_progress=tracker.on_document,
             on_telemetry=tracker.on_telemetry,
+            tasks=built_tasks,
         )
     except Exception:
         progress.update(task_id, description="[red]✗ Poules[/red]")
@@ -793,6 +725,7 @@ def _run_fdme_stage(
             limit=limit,
             on_progress=tracker.on_fdme,
             on_telemetry=tracker.on_telemetry,
+            tasks=tasks,
         )
     except Exception:
         progress.update(task_id, description="[red]✗ FDME[/red]")
@@ -834,9 +767,7 @@ def import_data(
     effective_addr_concurrency = (
         heavy_concurrency if heavy_concurrency is not None else settings.ffvb_addressier_concurrency
     )
-    effective_heavy = (
-        heavy_concurrency if heavy_concurrency is not None else settings.ffvb_calendar_heavy_concurrency
-    )
+    effective_heavy = heavy_concurrency if heavy_concurrency is not None else settings.ffvb_calendar_heavy_concurrency
     steps_count = len(IMPORT_STEPS) - (1 if skip_fdme else 0)
 
     render_config_panel(
@@ -859,6 +790,7 @@ def import_data(
     entities_summary: DocumentBatchSummary | None = None
     clubs_summary: DocumentBatchSummary | None = None
     competitions_summary: DocumentBatchSummary | None = None
+    pool_fdme_summary: DocumentBatchSummary | None = None
     adressier_summary: DocumentBatchSummary | None = None
     calendar_results: list[CalendarDownloadResult] = []
     fdme_summary: FdmeBatchSummary | None = None
@@ -936,6 +868,7 @@ def import_data(
                 concurrency=effective_ref_concurrency,
                 force=force,
             )
+            pool_fdme_summary = getattr(pool_fdme_importer, "last_summary", None)
             if pool_headers:
                 timer.record("Poules", duration, len(pool_headers), "poules")
 
@@ -972,16 +905,18 @@ def import_data(
             else:
                 fdme_importer = None
 
-            from spyke.infrastructure.database.session import Session as SQLAlchemySession
+            from sqlalchemy.engine import Engine as _SaEngine
+
             from spyke.infrastructure.database.session import init_database
 
-            if not dry_run and isinstance(session, SQLAlchemySession):
+            if not dry_run and hasattr(session, "get_bind"):
                 bind = session.get_bind()
-                if bind is not None:
+                if isinstance(bind, _SaEngine):
                     init_database(bind)
 
                 skip_fdme_keys: set[tuple[str, str, str]] = set()
                 if not force and fdme_importer is not None and fdme_summary is not None:
+                    from sqlalchemy import exists as sa_exists
                     from sqlalchemy import select as sa_select
 
                     from spyke.infrastructure.database.models.models import (
@@ -1000,8 +935,16 @@ def import_data(
                     season_codes_sel = [s.code for s in selected_seasons]
                     ent_codes_sel = [e.code_ffvb.strip().upper() for e in entity_records]
                     if season_codes_sel and ent_codes_sel:
-                        for scode, ecode, mcode, mid_val in session.execute(
-                            sa_select(_SeasonModel.code, _EntityModel.code_ffvb, _MatchModel.code, _MatchModel.id)
+                        has_players_expr = sa_exists(
+                            sa_select(_MatchPlayerModel.id).where(_MatchPlayerModel.match_id == _MatchModel.id)
+                        )
+                        for scode, ecode, mcode, has_players in session.execute(
+                            sa_select(
+                                _SeasonModel.code,
+                                _EntityModel.code_ffvb,
+                                _MatchModel.code,
+                                has_players_expr.label("has_players"),
+                            )
                             .join(_SeasonModel, _MatchModel.season_id == _SeasonModel.id)
                             .join(_EntityModel, _MatchModel.organizer_id == _EntityModel.id)
                             .where(
@@ -1011,18 +954,9 @@ def import_data(
                             )
                         ):
                             eu = ecode.strip().upper()
-                            if eu == "AALNV":
+                            if eu == "AALNV" and not has_players:
                                 # Do not skip legacy AALNV rows that came from empty FFVB templates without players
-                                has_players = (
-                                    session.scalar(
-                                        sa_select(_MatchPlayerModel.id)
-                                        .where(_MatchPlayerModel.match_id == mid_val)
-                                        .limit(1)
-                                    )
-                                    is not None
-                                )
-                                if not has_players:
-                                    continue
+                                continue
                             skip_fdme_keys.add((scode, eu, mcode.strip()))
 
                 fdmes_parsed = {}
@@ -1063,22 +997,35 @@ def import_data(
                     fdmes=fdmes_parsed,
                     pool_headers=pool_headers,
                 )
-                if archive is not None and any(e.code_ffvb.strip().upper() == "AALNV" for e in entity_records):
+                ffvb_archive = getattr(ffvb_client, "archive", None)
+                if ffvb_archive is not None and any(e.code_ffvb.strip().upper() == "AALNV" for e in entity_records):
                     lnv_reps = load_lnv_reports_from_archive(
-                        archive,
+                        ffvb_archive,
                         seasons=[s.code for s in selected_seasons],
                     )
                     enrich_dataset_with_lnv_reports(dataset, lnv_reps, is_played_fn=is_played_match)
+                stats_tracker = StageProgressTracker(
+                    progress,
+                    phase_labels={
+                        "clear_stats": "Stats · purge",
+                        "match_level": "Stats · matchs",
+                        "aggregates": "Stats · agrégations",
+                    },
+                )
+
+                def _on_import_stage(name: str, cnt: int, dur: float) -> None:
+                    progress.advance(db_task_id)
+                    progress.update(db_task_id, detail=f"[dim]{name}: {cnt:,} ({dur:.2f}s)[/dim]")
+
                 report = SpykeIngestionService(session).ingest(
                     dataset,
                     import_type="import",
                     force_update=force,
                     on_stage_start=lambda name: progress.update(db_task_id, detail=f"[cyan]{name}...[/cyan]"),
-                    on_stage=lambda name, cnt, dur: (
-                        progress.advance(db_task_id),
-                        progress.update(db_task_id, detail=f"[dim]{name}: {cnt:,} ({dur:.2f}s)[/dim]"),
-                    ),
+                    on_stage=_on_import_stage,
+                    on_stats_progress=stats_tracker.callback,
                 )
+                stats_tracker.finish_all()
                 db_dur = time.perf_counter() - db_t0
                 progress.update(
                     db_task_id,
@@ -1102,6 +1049,7 @@ def import_data(
         clubs_summary=clubs_summary,
         competitions_summary=competitions_summary,
         calendar_results=calendar_results,
+        pool_fdme_summary=pool_fdme_summary,
         adressier_summary=adressier_summary,
     )
     if fdme_summary is not None:

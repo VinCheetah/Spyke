@@ -8,7 +8,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
-from sqlalchemy import create_engine, delete, event, inspect, text
+from sqlalchemy import create_engine, delete, event, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import InstrumentedAttribute, sessionmaker
 from sqlalchemy.orm import Session as SQLAlchemySession
@@ -58,6 +58,7 @@ def _configure_sqlite_connection(dbapi_connection: Any, _connection_record: Any)
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA wal_autocheckpoint=1000;")
         cursor.execute("PRAGMA synchronous=NORMAL;")
         cursor.execute("PRAGMA temp_store=MEMORY;")
         cursor.execute("PRAGMA cache_size=-64000;")
@@ -83,7 +84,7 @@ def create_database_engine(url: str | None = None) -> Engine:
     if is_sqlite:
         connect_args["check_same_thread"] = False
         connect_args["timeout"] = 30.0
-        if parsed.database and parsed.database != ":memory:":
+        if parsed.database and parsed.database != ":memory:" and not parsed.database.startswith("file:"):
             Path(parsed.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
 
     engine = create_engine(target_url, connect_args=connect_args, pool_pre_ping=True)
@@ -98,15 +99,30 @@ def init_database(engine: Engine | None = None) -> Engine:
 
     target = engine or get_engine()
     Base.metadata.create_all(target)
-    insp = inspect(target)
-    if insp.has_table("player_match_role"):
-        cols = {c["name"] for c in insp.get_columns("player_match_role")}
-        if "evidence_details" not in cols:
-            with target.begin() as conn:
-                conn.execute(
-                    text("ALTER TABLE player_match_role ADD COLUMN evidence_details JSON NOT NULL DEFAULT '{}'")
-                )
     return target
+
+
+def checkpoint_database(engine: Engine | None = None) -> None:
+    """Flush and truncate the SQLite WAL file (no-op on non-SQLite backends)."""
+    target = engine or get_engine()
+    if target.dialect.name != "sqlite":
+        return
+    with target.connect() as conn:
+        conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE);"))
+
+
+def vacuum_database(engine: Engine | None = None) -> None:
+    """Checkpoint WAL, run ``VACUUM`` and ``ANALYZE`` on SQLite (``ANALYZE`` on PostgreSQL)."""
+    target = engine or get_engine()
+    if target.dialect.name == "sqlite":
+        checkpoint_database(target)
+        with target.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text("VACUUM;"))
+            conn.execute(text("ANALYZE;"))
+        checkpoint_database(target)
+    else:
+        with target.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text("ANALYZE;"))
 
 
 def reset_database(engine: Engine | None = None) -> Engine:
@@ -172,13 +188,6 @@ class DatabaseSession:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        if exc_type is not None:
+            self.session.rollback()
         self.session.close()
-
-
-def get_session(engine: Engine | None = None) -> Iterator[Session]:
-    """Yield a database session for dependency-injection patterns."""
-    session = session_factory(engine)()
-    try:
-        yield session
-    finally:
-        session.close()

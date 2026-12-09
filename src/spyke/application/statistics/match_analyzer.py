@@ -35,15 +35,6 @@ def merge_int_distributions(dicts: Sequence[dict[str, int] | dict[int, int]]) ->
     return {str(k): acc[k] for k in sorted(acc)}
 
 
-def distribution_mean(dist: dict[str, int]) -> float | None:
-    """Compute arithmetic mean from a frequency histogram ``{size: count}``."""
-    tot = sum(dist.values())
-    if tot <= 0:
-        return None
-    weighted = sum(int(k) * int(v) for k, v in dist.items())
-    return round(weighted / tot, 2)
-
-
 def distribution_median(dist: dict[str, int]) -> float | None:
     """Compute exact median from a frequency histogram ``{size: count}``."""
     tot = sum(dist.values())
@@ -1038,9 +1029,7 @@ def _build_set_side_analysis(
     for t in own_turns:
         rot_buckets[t.rotation_pos].append(t)
 
-    all_rots = set(rot_buckets.keys()) | {
-        rpos for (rs, rpos) in rot_rally_counts if rs == side
-    }
+    all_rots = set(rot_buckets.keys()) | {rpos for (rs, rpos) in rot_rally_counts if rs == side}
     rot_stats: dict[int, RotationStats] = {}
     for rot_pos in sorted(all_rots):
         rturns = rot_buckets.get(rot_pos, [])
@@ -1315,9 +1304,7 @@ def _compute_set_presence_intervals(
     jersey_lookup: dict[tuple[Side, int], int],
 ) -> tuple[bool, dict[int, list[tuple[int, int]]]]:
     """Return ``(lineup_exact, {person_id: [(start_rally, end_rally), ...]})`` for one side in one set."""
-    lineup_exact, slot_intervals = _compute_set_slot_intervals(
-        side, team_in, tot_rallies, rotation_size, jersey_lookup
-    )
+    lineup_exact, slot_intervals = _compute_set_slot_intervals(side, team_in, tot_rallies, rotation_size, jersey_lookup)
     intervals: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for _pos, pid, a, b in slot_intervals:
         intervals[pid].append((a, b))
@@ -1415,14 +1402,14 @@ def analyze_match(
     valid_sets = sum(1 for s in set_analyses if s.timeline.timeline_valid)
     all_valid = bool(set_analyses) and valid_sets == len(set_analyses)
     has_flow_data = valid_sets > 0
-    tiebreak_played = any(s.set_number == 5 for s in set_analyses) or (
-        sets_to_win == 2 and len(set_analyses) == 3
-    )
+    tiebreak_played = any(s.set_number == 5 for s in set_analyses) or (sets_to_win == 2 and len(set_analyses) == 3)
 
     anomalies: list[MatchAnomalyItem] = []
 
-    if set_analyses and (raw_h_wins != h_sets or raw_a_wins != a_sets) and (
-        home_sets_override is not None and away_sets_override is not None
+    if (
+        set_analyses
+        and (raw_h_wins != h_sets or raw_a_wins != a_sets)
+        and (home_sets_override is not None and away_sets_override is not None)
     ):
         anomalies.append(
             MatchAnomalyItem(
@@ -2016,9 +2003,7 @@ def analyze_match(
             rotation_stats=_merge_rotation_stats([sd.rotation_stats for sd in sides_data]),
         )
 
-    eff_duration = (
-        duration_minutes if (duration_minutes is not None and 0 < duration_minutes <= 300) else None
-    )
+    eff_duration = duration_minutes if (duration_minutes is not None and 0 < duration_minutes <= 300) else None
 
     return MatchAnalysis(
         match_id=match_id,

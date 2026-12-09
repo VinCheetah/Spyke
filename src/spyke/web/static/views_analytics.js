@@ -1936,7 +1936,7 @@ export async function renderAnomaliesView(root, query) {
                     ? reportsData.items
                         .map((r) => {
                           const createdStr = r.created_at ? fmtDate(r.created_at.slice(0, 10)) : "—";
-                          const linkHref = r.page_url && r.page_url.startsWith("/") ? r.page_url : "/";
+                          const linkHref = r.page_url && r.page_url.startsWith("/") && !r.page_url.startsWith("//") ? r.page_url : "/";
                           return `
                           <tr data-report-row="${r.id}">
                             <td class="mono" style="white-space:nowrap;font-size:12px">
@@ -2087,48 +2087,49 @@ export async function renderAnomaliesView(root, query) {
   return () => window.removeEventListener("spyke:error-reported", onReported);
 }
 
-/* ── 6. DATABASE MULTI-FACET MANAGEMENT & NEWS CRITERIA REGISTRY ───────────── */
+/* ── 6. DATABASE LAYERS MANAGEMENT & NEWS CRITERIA REGISTRY ─────────────────── */
 export async function renderDatabaseView(root) {
-  const [facetsPayload, criteriaPayload] = await Promise.all([
-    apiGet("/api/db/facets"),
+  const [layersPayload, criteriaPayload] = await Promise.all([
+    apiGet("/api/db/layers"),
     apiGet("/api/news/criteria"),
   ]);
-  const facets = facetsPayload.facets || [];
-  const byKey = facetsPayload.by_key || {};
-  const dataFacet = byKey.data || {};
-  const statsFacet = byKey.global_stats || {};
-  const rolesFacet = byKey.player_roles || {};
+  const layers = layersPayload.layers || [];
+  const byKey = layersPayload.by_key || {};
+  const dataLayer = byKey.data || {};
+  const statsLayer = byKey.global_stats || {};
+  const rolesLayer = byKey.player_roles || {};
 
   const statusCls = (st) =>
     st === "READY" ? "badge-mint" : st === "PARTIAL" || st === "STALE" || st === "PENDING" ? "badge-amber" : "badge-red";
 
   root.innerHTML = `
-    ${breadcrumbs([{ label: "Accueil", href: "/" }, { label: "Base & Facettes" }])}
+    ${breadcrumbs([{ label: "Accueil", href: "/" }, { label: "Couches & Base" }])}
     <div class="page-header">
       <div>
         <span class="eyebrow">Administration Analytique</span>
-        <h1 class="page-title">Gestion multi-facettes de la base de données</h1>
+        <h1 class="page-title">Couches de la base de données</h1>
         <p class="page-subtitle">État des données, précalcul des statistiques globales, géocodage, logos, actualités et estimation des rôles joueurs.</p>
       </div>
     </div>
 
-    <div class="facet-grid">
-      ${facets
+    <div class="layer-grid">
+      ${layers
         .map(
-          (f) => `
-        <div class="facet-card">
+          (l) => `
+        <div class="layer-card">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
-            <strong style="font-size:15px;color:var(--navy)">${esc(f.label)}</strong>
-            <span class="badge ${statusCls(f.status)}">${esc(f.status)}</span>
+            <strong style="font-size:15px;color:var(--navy)">${esc(l.label)}</strong>
+            <span class="badge ${statusCls(l.status)}">${esc(l.status)}</span>
           </div>
-          <div class="mono" style="font-size:18px;font-weight:700;color:var(--clay)">${esc(f.primary_metric || "—")}</div>
+          <div class="mono" style="font-size:18px;font-weight:700;color:var(--clay)">${esc(l.primary_metric || "—")}</div>
           <div style="display:flex;align-items:center;gap:8px">
-            <div class="facet-bar-track"><div class="facet-bar-fill" style="width:${Math.min(100, Math.round(f.coverage_pct || 0))}%"></div></div>
-            <span class="mono" style="font-size:12px">${fmtPct(f.coverage_pct)}</span>
+            <div class="layer-bar-track"><div class="layer-bar-fill" style="width:${Math.min(100, Math.round(l.coverage_pct || 0))}%"></div></div>
+            <span class="mono" style="font-size:12px">${fmtPct(l.coverage_pct)}</span>
           </div>
           <div style="font-size:12px;color:var(--ink-soft)">
-            <div>Dernier calcul : <span class="mono">${f.last_run_at ? esc(f.last_run_at.slice(0, 19).replace("T", " ")) : "—"}</span></div>
-            <div>Commande : <code>${esc(f.recommended_action || "—")}</code></div>
+            ${l.stale_reason ? `<div style="color:var(--clay)">↻ ${esc(l.stale_reason)}</div>` : ""}
+            <div>Dernier calcul : <span class="mono">${l.last_run_at ? esc(l.last_run_at.slice(0, 19).replace("T", " ")) : "—"}</span></div>
+            <div>Commande : <code>${esc(l.recommended_action || "—")}</code></div>
           </div>
         </div>`
         )
@@ -2137,19 +2138,19 @@ export async function renderDatabaseView(root) {
 
     <div class="stack" style="margin-top:20px">
       ${
-        (dataFacet.seasons_breakdown || []).length
+        (dataLayer.seasons_breakdown || []).length
           ? `<div class="card">
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Couverture des données par saison</h2>
-                  <p class="card-subtitle">${fmtNum(dataFacet.metrics?.matches_total)} matchs totaux · ${fmtNum(dataFacet.metrics?.matches_played)} joués · ${fmtNum(dataFacet.metrics?.played_with_fdme)} avec FDME</p>
+                  <p class="card-subtitle">${fmtNum(dataLayer.metrics?.matches_total)} matchs totaux · ${fmtNum(dataLayer.metrics?.matches_played)} joués · ${fmtNum(dataLayer.metrics?.played_with_fdme)} avec FDME</p>
                 </div>
               </div>
               <div class="table-wrap">
                 <table class="data-table">
                   <thead><tr><th>Saison</th><th class="num">Matchs</th><th class="num">Joués</th><th class="num">% Joués</th><th class="num">FDME</th><th class="num">% FDME</th><th>Plage dates</th></tr></thead>
                   <tbody>
-                    ${dataFacet.seasons_breakdown
+                    ${dataLayer.seasons_breakdown
                       .map(
                         (s) => `
                       <tr>
@@ -2175,7 +2176,7 @@ export async function renderDatabaseView(root) {
           <div class="card-header">
             <div>
               <h2 class="card-title">Snapshots UI précalculés</h2>
-              <p class="card-subtitle">Version stats ${esc(statsFacet.metrics?.statistics_version || "—")} · ${fmtNum(statsFacet.metrics?.precomputed_snapshots_valid)}/${fmtNum(statsFacet.metrics?.precomputed_snapshots_expected)} actifs</p>
+              <p class="card-subtitle">Version stats ${esc(statsLayer.metrics?.statistics_version || "—")} · ${fmtNum(statsLayer.metrics?.precomputed_snapshots_valid)}/${fmtNum(statsLayer.metrics?.precomputed_snapshots_expected)} actifs</p>
             </div>
           </div>
           <div class="table-wrap">
@@ -2183,8 +2184,8 @@ export async function renderDatabaseView(root) {
               <thead><tr><th>Clé</th><th>Catégorie</th><th class="num">Calcul (ms)</th><th>État</th></tr></thead>
               <tbody>
                 ${
-                  (statsFacet.snapshots || []).length
-                    ? statsFacet.snapshots
+                  (statsLayer.snapshots || []).length
+                    ? statsLayer.snapshots
                         .map(
                           (sn) => `
                         <tr>
@@ -2206,19 +2207,19 @@ export async function renderDatabaseView(root) {
           <div class="card-header">
             <div>
               <h2 class="card-title">Répartition des rôles joueurs</h2>
-              <p class="card-subtitle">${fmtNum(rolesFacet.metrics?.players_resolved)} joueurs identifiés sur ${fmtNum(rolesFacet.metrics?.players_with_matches)} (${fmtNum(rolesFacet.metrics?.match_roles_rows)} feuilles)</p>
+              <p class="card-subtitle">${fmtNum(rolesLayer.metrics?.players_resolved)} joueurs identifiés sur ${fmtNum(rolesLayer.metrics?.players_with_matches)} (${fmtNum(rolesLayer.metrics?.match_roles_rows)} feuilles)</p>
             </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:8px">
             ${
-              Object.entries(rolesFacet.metrics?.by_role || {}).length
-                ? Object.entries(rolesFacet.metrics.by_role)
+              Object.entries(rolesLayer.metrics?.by_role || {}).length
+                ? Object.entries(rolesLayer.metrics.by_role)
                     .sort((a, b) => Number(b[1]) - Number(a[1]))
                     .map(
                       ([rKey, cnt]) => `
-                    <div class="facet-prob-row">
+                    <div class="layer-prob-row">
                       <span style="min-width:170px">${roleBadgeHtml(rKey, null, null, { short: false })}</span>
-                      <div class="facet-bar-track"><div class="facet-bar-fill" style="width:${rolesFacet.metrics?.players_estimated ? Math.min(100, Math.round((Number(cnt) / rolesFacet.metrics.players_estimated) * 100)) : 0}%"></div></div>
+                      <div class="layer-bar-track"><div class="layer-bar-fill" style="width:${rolesLayer.metrics?.players_estimated ? Math.min(100, Math.round((Number(cnt) / rolesLayer.metrics.players_estimated) * 100)) : 0}%"></div></div>
                       <span class="mono" style="width:72px;text-align:right;font-size:12.5px">${fmtNum(cnt)}</span>
                     </div>`
                     )

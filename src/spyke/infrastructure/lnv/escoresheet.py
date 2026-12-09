@@ -178,13 +178,7 @@ def is_lnv_escoresheet_bytes(data: bytes) -> bool:
 
 
 def _normalize_ascii(text: str) -> str:
-    return (
-        unicodedata.normalize("NFKD", text or "")
-        .encode("ascii", "ignore")
-        .decode("ascii")
-        .upper()
-        .strip()
-    )
+    return unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode("ascii").upper().strip()
 
 
 def _clean_text(text: str) -> str:
@@ -646,9 +640,7 @@ class LnvEscoresheetParser:
         total_duration_minutes: int | None = None
         if debut_y is not None:
             time_row_spans = [
-                s
-                for s in res_spans
-                if debut_y + 5.0 <= s.y0 <= (gagnant_y - 3.0 if gagnant_y else debut_y + 18.0)
+                s for s in res_spans if debut_y + 5.0 <= s.y0 <= (gagnant_y - 3.0 if gagnant_y else debut_y + 18.0)
             ]
             for sp in time_row_spans:
                 if sp.cx < 465.0:
@@ -975,9 +967,7 @@ class LnvEscoresheetParser:
                         break
                 if sw_p3_p2 is None:
                     # Sometimes score sits as a separate adjacent span right of "changement"
-                    sw_adj = _join_spans_text(
-                        [s for s in spans if 258.0 <= s.y0 <= 272.0 and 470.0 <= s.x0 <= 575.0]
-                    )
+                    sw_adj = _join_spans_text([s for s in spans if 258.0 <= s.y0 <= 272.0 and 470.0 <= s.x0 <= 575.0])
                     if m_sw := _RE_SWITCH_SCORE.search(sw_adj):
                         sw_p3_p2 = (int(m_sw.group(1)), int(m_sw.group(2)))
 
@@ -1067,14 +1057,10 @@ class LnvEscoresheetParser:
         y_bot = y0 + 88.0
 
         p_spans = [
-            s
-            for s in spans
-            if s.size >= 5.5 and anchor.x_min <= s.x0 <= anchor.x_max + 20.0 and y_top <= s.y0 <= y_bot
+            s for s in spans if s.size >= 5.5 and anchor.x_min <= s.x0 <= anchor.x_max + 20.0 and y_top <= s.y0 <= y_bot
         ]
         p_circles = [
-            b
-            for b in curve_boxes
-            if anchor.x_min - 5.0 <= b[0] <= anchor.x_max + 20.0 and y_top <= b[1] <= y_bot
+            b for b in curve_boxes if anchor.x_min - 5.0 <= b[0] <= anchor.x_max + 20.0 and y_top <= b[1] <= y_bot
         ]
 
         # 1) Panel header (y ~ y0 - 11.34): team letter A/B on left edge, S/R flag on right edge
@@ -1180,9 +1166,7 @@ class LnvEscoresheetParser:
         # 5) Timeouts in the ladder right column (x > col_xs[5] + 10, y >= y0 + 62)
         seen_to: set[tuple[int, int]] = set()
         to_spans = [
-            s
-            for s in p_spans
-            if s.x0 >= anchor.col_xs[5] + 10.0 and s.y0 >= y0 + 60.0 and _RE_SCORE_PAIR.match(s.text)
+            s for s in p_spans if s.x0 >= anchor.col_xs[5] + 10.0 and s.y0 >= y0 + 60.0 and _RE_SCORE_PAIR.match(s.text)
         ]
         to_spans.sort(key=lambda s: (s.y0, s.x0))
         for s in to_spans:

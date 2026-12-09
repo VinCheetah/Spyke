@@ -178,7 +178,7 @@ class LnvImportService:
                                 content_type="application/json; charset=utf-8",
                                 etag=None,
                                 body=json_bytes,
-                                params=params,
+                                params=dict(params),
                             ),
                             category=RawDataCategory.LNV_STATS,
                             params=params,
@@ -193,7 +193,7 @@ class LnvImportService:
                                     content_type="application/pdf",
                                     etag=None,
                                     body=es_bytes,
-                                    params=params,
+                                    params=dict(params),
                                 ),
                                 category=RawDataCategory.FDME,
                                 params=params,
@@ -340,11 +340,7 @@ def enrich_dataset_with_lnv_reports(
         for c in dataset.competitions
         for p in c.pools
     }
-    cal_by_key = {
-        (m.season.code, m.code): m
-        for m in dataset.matches
-        if m.entity.strip().upper() == "AALNV"
-    }
+    cal_by_key = {(m.season.code, m.code): m for m in dataset.matches if m.entity.strip().upper() == "AALNV"}
     for (s_code, m_code), report in lnv_reports.items():
         dataset.lnv_reports[(s_code, m_code)] = report.to_dict()
         fdme_key = (s_code, "AALNV", m_code)

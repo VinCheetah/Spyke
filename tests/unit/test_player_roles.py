@@ -24,7 +24,7 @@ from spyke.domain.enums import (
 from spyke.infrastructure.database.models.models import (
     ClubModel,
     CompetitionModel,
-    DatabaseFacetStateModel,
+    DatabaseLayerStateModel,
     EntityModel,
     MatchModel,
     MatchPlayerModel,
@@ -556,9 +556,9 @@ def test_cross_team_transition_and_incremental_integration() -> None:
         assert sub_role is not None
         assert sub_role.role_scores["PASSEUR"] > sub_role.role_scores["CENTRAL"]
 
-        facet = session.scalar(select(DatabaseFacetStateModel).where(DatabaseFacetStateModel.facet == "player_roles"))
-        assert facet is not None
-        assert facet.status == "READY"
+        layer = session.scalar(select(DatabaseLayerStateModel).where(DatabaseLayerStateModel.layer == "player_roles"))
+        assert layer is not None
+        assert layer.status == "READY"
 
 
 def test_serve_receive_shift_stability_and_match_role_detection_api() -> None:
@@ -668,4 +668,3 @@ def test_serve_receive_shift_stability_and_match_role_detection_api() -> None:
         assert any(s["code"] == "serve_receive_shift" for s in rd["home"]["signals_used"])
         home_p0 = next(p for p in payload["players"] if p["person_id"] == h_starters[0].id)
         assert home_p0["role_evidence_details"]["channels"]
-

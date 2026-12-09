@@ -107,7 +107,8 @@ class EntityDirectoryCodeParser(HttpDocumentParser[EntityRecord]):
                     )
                     if record is not None:
                         logger.warning(
-                            f"Warning: No exact match found for {name} ({code}), using partial match: {name} -> {record.name}"
+                            f"Warning: No exact match found for {name} ({code}), "
+                            f"using partial match: {name} -> {record.name}"
                         )
                 if record is None:
                     if entity_type != Echelon.DEPARTEMENTAL:
@@ -120,7 +121,8 @@ class EntityDirectoryCodeParser(HttpDocumentParser[EntityRecord]):
                     code in {"020", "999"} or code.startswith(("97", "98"))
                 ):
                     logger.warning(
-                        f"Warning: Entity type mismatch for {name} ({code}): expected {entity_type}, found {record.entity_type}"
+                        f"Warning: Entity type mismatch for {name} ({code}): "
+                        f"expected {entity_type}, found {record.entity_type}"
                     )
                 else:
                     if record.num_ffvb is None:

@@ -112,8 +112,9 @@ class AdaptiveConcurrencyController:
 
         self.start_time = time.perf_counter()
         self._last_sample_time = self.start_time
-        self.history: list[ConcurrencySnapshot] = []
+        self.history: collections.deque[ConcurrencySnapshot] = collections.deque(maxlen=2000)
         self._listeners: list[Callable[[ConcurrencySnapshot], None]] = []
+        self._background_tasks: set[asyncio.Task[None]] = set()
 
     def _get_condition(self) -> asyncio.Condition:
         if self._condition is None:
@@ -217,9 +218,7 @@ class AdaptiveConcurrencyController:
                         self.current_concurrency = max(self.min_concurrency, self.current_concurrency - 1)
                         self._consecutive_successes = 0
                 elif self._consecutive_successes >= 3:
-                    self.current_concurrency = min(
-                        self.max_concurrency, self.current_concurrency + self.step_increase
-                    )
+                    self.current_concurrency = min(self.max_concurrency, self.current_concurrency + self.step_increase)
                     self._consecutive_successes = 0
 
         elif self.mode == ConcurrencyMode.GRADIENT:
@@ -234,7 +233,9 @@ class AdaptiveConcurrencyController:
         if self.current_concurrency > old_concurrency and self._condition is not None:
             with contextlib.suppress(RuntimeError):
                 loop = asyncio.get_running_loop()
-                loop.create_task(self._wake_waiters())
+                task = loop.create_task(self._wake_waiters())
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
 
     async def _wake_waiters(self) -> None:
         if self._condition is not None:

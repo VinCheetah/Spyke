@@ -23,7 +23,8 @@ class Record:
                     setattr(self, key, value)
                 else:
                     raise ValueError(
-                        f"Attribute '{key}' already has a value and cannot be overwritten. (Current value: {getattr(self, key)!r}, New value: {value!r}) of {self.external_id}"
+                        f"Attribute '{key}' already has a value and cannot be overwritten. "
+                        f"(Current value: {getattr(self, key)!r}, New value: {value!r}) of {self.external_id}"
                     )
             else:
                 raise AttributeError(f"Attribute '{key}' does not exist on {self.__class__.__name__}.")

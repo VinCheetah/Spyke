@@ -37,8 +37,7 @@ SMAA010_PDF = Path("data/archive/fdme/2026-2027/PTRA69/SMA/SMAA010.pdf")
 
 def _sample_fdme_record() -> FdmeRecord:
     home_players = [
-        PlayerRecord(jersey=str(i), name=f"HOME_{i}", licence=f"100{i}", is_captain=(i == 1))
-        for i in range(1, 8)
+        PlayerRecord(jersey=str(i), name=f"HOME_{i}", licence=f"100{i}", is_captain=(i == 1)) for i in range(1, 8)
     ]
     away_players = [
         PlayerRecord(jersey=str(10 + i), name=f"AWAY_{10 + i}", licence=f"200{i}", is_captain=(i == 1))

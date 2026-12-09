@@ -14,7 +14,6 @@ from typing import Any, Literal
 
 import httpx
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from spyke.application.logos.matcher import (
@@ -26,7 +25,6 @@ from spyke.config import settings
 from spyke.infrastructure.database.models.models import (
     ClubModel,
     CompetitionModel,
-    DatabaseFacetStateModel,
     PoolModel,
     TeamSeasonModel,
 )
@@ -600,12 +598,12 @@ class ClubLogoService:
 
         if not dry_run:
             self._sync_clubs_to_cache(eligible)
-            self._update_logos_facet_state(clubs, report)
+            self._update_logos_layer_state(clubs, report)
             self.session.commit()
 
         return report
 
-    def _update_logos_facet_state(self, all_clubs: list[ClubModel], report: LogoSyncReport) -> None:
+    def _update_logos_layer_state(self, all_clubs: list[ClubModel], report: LogoSyncReport) -> None:
         total = len(all_clubs)
         with_file = sum(1 for c in all_clubs if c.logo_path is not None)
         pending = sum(1 for c in all_clubs if c.logo_status is None)
@@ -622,9 +620,12 @@ class ClubLogoService:
             "website_cache_hits": report.website_cache_hits,
             "by_source": dict(report.by_source),
         }
+        from spyke.application.database.layers import upsert_layer_state
+
         status_str = "EMPTY" if total == 0 else ("READY" if pending == 0 else "PARTIAL")
-        stmt = sqlite_insert(DatabaseFacetStateModel).values(
-            facet="logos",
+        upsert_layer_state(
+            self.session,
+            layer="logos",
             status=status_str,
             last_run_at=now,
             duration_s=report.duration_s,
@@ -634,20 +635,6 @@ class ClubLogoService:
             version="2026.2",
             details=details,
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["facet"],
-            set_={
-                "status": status_str,
-                "last_run_at": now,
-                "duration_s": report.duration_s,
-                "items_total": total,
-                "items_covered": with_file,
-                "coverage_pct": cov,
-                "version": "2026.2",
-                "details": details,
-            },
-        )
-        self.session.execute(stmt)
 
     def test_club(self, query_or_id: str, *, live: bool = True) -> list[dict[str, Any]]:
         """Dry-run logo matching & extraction on clubs matching an ID, FFVB code, or name."""

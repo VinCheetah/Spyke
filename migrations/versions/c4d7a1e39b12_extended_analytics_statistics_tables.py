@@ -36,7 +36,9 @@ def upgrade() -> None:
         sa.Column("close_sets_count", sa.Integer(), nullable=False),
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["match_id"], ["match.id"], name=op.f("fk_match_statistics_match_id_match"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["match_id"], ["match.id"], name=op.f("fk_match_statistics_match_id_match"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_match_statistics")),
         sa.UniqueConstraint("match_id", name=op.f("uq_match_statistics_match_id")),
     )
@@ -67,16 +69,29 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["match_id"], ["match.id"], name=op.f("fk_team_match_statistics_match_id_match"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["team_season_id"], ["team_season.id"], name=op.f("fk_team_match_statistics_team_season_id_team_season"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["match_id"], ["match.id"], name=op.f("fk_team_match_statistics_match_id_match"), ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["team_season_id"],
+            ["team_season.id"],
+            name=op.f("fk_team_match_statistics_team_season_id_team_season"),
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_team_match_statistics")),
         sa.UniqueConstraint("match_id", "side", name="uq_team_match_statistics_side"),
     )
     op.create_index(op.f("ix_team_match_statistics_match_id"), "team_match_statistics", ["match_id"], unique=False)
-    op.create_index(op.f("ix_team_match_statistics_team_season_id"), "team_match_statistics", ["team_season_id"], unique=False)
-    op.create_index("ix_team_match_stats_ts_match", "team_match_statistics", ["team_season_id", "match_id"], unique=False)
+    op.create_index(
+        op.f("ix_team_match_statistics_team_season_id"), "team_match_statistics", ["team_season_id"], unique=False
+    )
+    op.create_index(
+        "ix_team_match_stats_ts_match", "team_match_statistics", ["team_season_id", "match_id"], unique=False
+    )
 
-    op.create_index("ix_player_match_stats_person_match", "player_match_statistics", ["person_id", "match_id"], unique=False)
+    op.create_index(
+        "ix_player_match_stats_person_match", "player_match_statistics", ["person_id", "match_id"], unique=False
+    )
 
     op.create_table(
         "player_career_statistics",
@@ -100,7 +115,9 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["person_id"], ["person.id"], name=op.f("fk_player_career_statistics_person_id_person"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["person_id"], ["person.id"], name=op.f("fk_player_career_statistics_person_id_person"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_player_career_statistics")),
         sa.UniqueConstraint("person_id", name=op.f("uq_player_career_statistics_person_id")),
     )
@@ -121,7 +138,9 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["team_id"], ["team.id"], name=op.f("fk_team_statistics_team_id_team"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["team_id"], ["team.id"], name=op.f("fk_team_statistics_team_id_team"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_team_statistics")),
         sa.UniqueConstraint("team_id", name=op.f("uq_team_statistics_team_id")),
     )
@@ -146,15 +165,30 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["person_id"], ["person.id"], name=op.f("fk_coach_season_statistics_person_id_person"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["season_id"], ["season.id"], name=op.f("fk_coach_season_statistics_season_id_season"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["team_season_id"], ["team_season.id"], name=op.f("fk_coach_season_statistics_team_season_id_team_season"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["person_id"], ["person.id"], name=op.f("fk_coach_season_statistics_person_id_person"), ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["season_id"], ["season.id"], name=op.f("fk_coach_season_statistics_season_id_season"), ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["team_season_id"],
+            ["team_season.id"],
+            name=op.f("fk_coach_season_statistics_team_season_id_team_season"),
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_coach_season_statistics")),
         sa.UniqueConstraint("season_id", "team_season_id", "person_id", name="uq_coach_season_statistics"),
     )
-    op.create_index(op.f("ix_coach_season_statistics_person_id"), "coach_season_statistics", ["person_id"], unique=False)
-    op.create_index(op.f("ix_coach_season_statistics_season_id"), "coach_season_statistics", ["season_id"], unique=False)
-    op.create_index(op.f("ix_coach_season_statistics_team_season_id"), "coach_season_statistics", ["team_season_id"], unique=False)
+    op.create_index(
+        op.f("ix_coach_season_statistics_person_id"), "coach_season_statistics", ["person_id"], unique=False
+    )
+    op.create_index(
+        op.f("ix_coach_season_statistics_season_id"), "coach_season_statistics", ["season_id"], unique=False
+    )
+    op.create_index(
+        op.f("ix_coach_season_statistics_team_season_id"), "coach_season_statistics", ["team_season_id"], unique=False
+    )
 
     op.create_table(
         "coach_career_statistics",
@@ -177,7 +211,9 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["person_id"], ["person.id"], name=op.f("fk_coach_career_statistics_person_id_person"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["person_id"], ["person.id"], name=op.f("fk_coach_career_statistics_person_id_person"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_coach_career_statistics")),
         sa.UniqueConstraint("person_id", name=op.f("uq_coach_career_statistics_person_id")),
     )
@@ -197,13 +233,21 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["person_id"], ["person.id"], name=op.f("fk_referee_season_statistics_person_id_person"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["season_id"], ["season.id"], name=op.f("fk_referee_season_statistics_season_id_season"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["person_id"], ["person.id"], name=op.f("fk_referee_season_statistics_person_id_person"), ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["season_id"], ["season.id"], name=op.f("fk_referee_season_statistics_season_id_season"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_referee_season_statistics")),
         sa.UniqueConstraint("season_id", "person_id", name="uq_referee_season_statistics"),
     )
-    op.create_index(op.f("ix_referee_season_statistics_person_id"), "referee_season_statistics", ["person_id"], unique=False)
-    op.create_index(op.f("ix_referee_season_statistics_season_id"), "referee_season_statistics", ["season_id"], unique=False)
+    op.create_index(
+        op.f("ix_referee_season_statistics_person_id"), "referee_season_statistics", ["person_id"], unique=False
+    )
+    op.create_index(
+        op.f("ix_referee_season_statistics_season_id"), "referee_season_statistics", ["season_id"], unique=False
+    )
 
     op.create_table(
         "referee_career_statistics",
@@ -220,7 +264,9 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["person_id"], ["person.id"], name=op.f("fk_referee_career_statistics_person_id_person"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["person_id"], ["person.id"], name=op.f("fk_referee_career_statistics_person_id_person"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_referee_career_statistics")),
         sa.UniqueConstraint("person_id", name=op.f("uq_referee_career_statistics_person_id")),
     )
@@ -244,8 +290,12 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["club_id"], ["club.id"], name=op.f("fk_club_season_statistics_club_id_club"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["season_id"], ["season.id"], name=op.f("fk_club_season_statistics_season_id_season"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["club_id"], ["club.id"], name=op.f("fk_club_season_statistics_club_id_club"), ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["season_id"], ["season.id"], name=op.f("fk_club_season_statistics_season_id_season"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_club_season_statistics")),
         sa.UniqueConstraint("season_id", "club_id", name="uq_club_season_statistics"),
     )
@@ -268,8 +318,12 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["pool_id"], ["pool.id"], name=op.f("fk_pool_statistics_pool_id_pool"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["season_id"], ["season.id"], name=op.f("fk_pool_statistics_season_id_season"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["pool_id"], ["pool.id"], name=op.f("fk_pool_statistics_pool_id_pool"), ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["season_id"], ["season.id"], name=op.f("fk_pool_statistics_season_id_season"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_pool_statistics")),
         sa.UniqueConstraint("pool_id", name=op.f("uq_pool_statistics_pool_id")),
     )
@@ -291,8 +345,15 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["competition_id"], ["competition.id"], name=op.f("fk_competition_statistics_competition_id_competition"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["season_id"], ["season.id"], name=op.f("fk_competition_statistics_season_id_season"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["competition_id"],
+            ["competition.id"],
+            name=op.f("fk_competition_statistics_competition_id_competition"),
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["season_id"], ["season.id"], name=op.f("fk_competition_statistics_season_id_season"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_competition_statistics")),
         sa.UniqueConstraint("competition_id", name=op.f("uq_competition_statistics_competition_id")),
     )
@@ -314,13 +375,21 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["entity_id"], ["entity.id"], name=op.f("fk_entity_season_statistics_entity_id_entity"), ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["season_id"], ["season.id"], name=op.f("fk_entity_season_statistics_season_id_season"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["entity_id"], ["entity.id"], name=op.f("fk_entity_season_statistics_entity_id_entity"), ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["season_id"], ["season.id"], name=op.f("fk_entity_season_statistics_season_id_season"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_entity_season_statistics")),
         sa.UniqueConstraint("entity_id", "season_id", name="uq_entity_season_statistics"),
     )
-    op.create_index(op.f("ix_entity_season_statistics_entity_id"), "entity_season_statistics", ["entity_id"], unique=False)
-    op.create_index(op.f("ix_entity_season_statistics_season_id"), "entity_season_statistics", ["season_id"], unique=False)
+    op.create_index(
+        op.f("ix_entity_season_statistics_entity_id"), "entity_season_statistics", ["entity_id"], unique=False
+    )
+    op.create_index(
+        op.f("ix_entity_season_statistics_season_id"), "entity_season_statistics", ["season_id"], unique=False
+    )
 
     op.create_table(
         "entity_statistics",
@@ -338,7 +407,9 @@ def upgrade() -> None:
         sa.Column("metrics", spyke.infrastructure.database.models.base.JsonValue(), nullable=False),
         sa.Column("statistics_version", sa.String(length=32), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["entity_id"], ["entity.id"], name=op.f("fk_entity_statistics_entity_id_entity"), ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["entity_id"], ["entity.id"], name=op.f("fk_entity_statistics_entity_id_entity"), ondelete="CASCADE"
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_entity_statistics")),
         sa.UniqueConstraint("entity_id", name=op.f("uq_entity_statistics_entity_id")),
     )

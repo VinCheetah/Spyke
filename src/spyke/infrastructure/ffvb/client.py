@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 from collections.abc import Callable
 from functools import wraps
 from types import TracebackType
@@ -31,9 +30,7 @@ def archive(category: RawDataCategory) -> Callable[[Callable[P, HttpDocument]], 
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
             ffvb_client = cast("FfvbClient", bound.arguments["self"])
-            params: dict[str, Any] = {
-                key: value for key, value in bound.arguments.items() if key != "self"
-            }
+            params: dict[str, Any] = {key: value for key, value in bound.arguments.items() if key != "self"}
             service = ffvb_client.archive
             match ffvb_client.archive_mode:
                 case ArchiveMode.USE:
@@ -259,9 +256,7 @@ class FfvbClient:
             archive_mode=self.archive_mode,
             engine_name=engine_name or settings.ffvb_http_engine,
             concurrency_mode=concurrency_mode or settings.ffvb_concurrency_mode,
-            max_concurrency=(
-                max_concurrency if max_concurrency is not None else settings.ffvb_referential_concurrency
-            ),
+            max_concurrency=(max_concurrency if max_concurrency is not None else settings.ffvb_referential_concurrency),
             min_concurrency=(
                 min_concurrency if min_concurrency is not None else settings.ffvb_referential_min_concurrency
             ),
@@ -270,11 +265,3 @@ class FfvbClient:
             force=force,
         )
         return BulkDocumentDownloader(config=config, archive=self.archive)
-
-
-def decode_json(document: HttpDocument) -> Any:
-    """Decode a JSON source response with a source-specific error message."""
-    try:
-        return json.loads(document.body)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError(f"Invalid JSON response from {document.url}") from error

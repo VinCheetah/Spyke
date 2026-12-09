@@ -221,9 +221,8 @@ def _iter_rallies_from_turns(
             )
             cur_h, cur_a = next_h, next_a
 
-        at_final_score = (
-            turn.turn_index == len(turns) - 1
-            and (cur_h >= home_score and home_score > away_score or cur_a >= away_score and away_score > home_score)
+        at_final_score = turn.turn_index == len(turns) - 1 and (
+            cur_h >= home_score and home_score > away_score or cur_a >= away_score and away_score > home_score
         )
         if not turn.won_set_on_serve and not at_final_score:
             rally_idx += 1
@@ -528,14 +527,8 @@ def reconstruct_set_timeline(
 
     # Prepare active lineups and chronological substitutions for dynamic server resolution.
     lineups: dict[Side, dict[int, tuple[str | None, int | None]]] = {
-        Side.HOME: {
-            pos: (home.formation.get(pos), home.player_ids.get(pos))
-            for pos in range(1, rotation_size + 1)
-        },
-        Side.AWAY: {
-            pos: (away.formation.get(pos), away.player_ids.get(pos))
-            for pos in range(1, rotation_size + 1)
-        },
+        Side.HOME: {pos: (home.formation.get(pos), home.player_ids.get(pos)) for pos in range(1, rotation_size + 1)},
+        Side.AWAY: {pos: (away.formation.get(pos), away.player_ids.get(pos)) for pos in range(1, rotation_size + 1)},
     }
 
     sorted_subs: list[tuple[int, int, SubstitutionInput]] = []

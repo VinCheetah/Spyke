@@ -38,13 +38,9 @@ LEVEL_META_MAP: dict[Division, LevelMeta] = {
     Division.PRO_A: LevelMeta("PRO A", "Pro A", "Pro A", "pro", 65, 10, "#B45309"),
     Division.PRO_B: LevelMeta("PRO B", "Pro B", "Pro B", "pro", 60, 12, "#C98611"),
     Division.SUPERCOUPE: LevelMeta("SUPERCOUPE", "Supercoupe", "Supercoupe", "pro", 64, 13, "#D97706"),
-    Division.COUPE_DE_FRANCE: LevelMeta(
-        "COUPE DE FRANCE", "Coupe de France", "CDF", "cdf", 46, 18, "#D94E28"
-    ),
+    Division.COUPE_DE_FRANCE: LevelMeta("COUPE DE FRANCE", "Coupe de France", "CDF", "cdf", 46, 18, "#D94E28"),
     Division.ELITE: LevelMeta("ELITE", "Élite", "Élite", "national", 50, 22, "#1E5EB8"),
-    Division.ELITE_AVENIR: LevelMeta(
-        "ELITE AVENIR", "Élite Avenir", "Élite Av.", "national", 48, 25, "#2563EB"
-    ),
+    Division.ELITE_AVENIR: LevelMeta("ELITE AVENIR", "Élite Avenir", "Élite Av.", "national", 48, 25, "#2563EB"),
     Division.NATIONALE_1: LevelMeta("NATIONALE 1", "Nationale 1", "N1", "national", 44, 30, "#1D4ED8"),
     Division.NATIONALE_2: LevelMeta("NATIONALE 2", "Nationale 2", "N2", "national", 42, 32, "#2563EB"),
     Division.NATIONALE_3: LevelMeta("NATIONALE 3", "Nationale 3", "N3", "national", 40, 34, "#3B82F6"),
@@ -52,12 +48,8 @@ LEVEL_META_MAP: dict[Division, LevelMeta] = {
     Division.COUPE_DE_FRANCE_JEUNES: LevelMeta(
         "COUPE DE FRANCE JEUNES", "Coupe de France Jeunes", "CDF J.", "cdf", 34, 38, "#DC4A23"
     ),
-    Division.JEUNES_ELITE: LevelMeta(
-        "JEUNES ELITE", "Jeunes Élite", "J. Élite", "jeunes", 30, 42, "#6D28D9"
-    ),
-    Division.PRE_NATIONALE: LevelMeta(
-        "PRE NATIONALE", "Prénationale", "PN", "regional", 32, 46, "#0F766E"
-    ),
+    Division.JEUNES_ELITE: LevelMeta("JEUNES ELITE", "Jeunes Élite", "J. Élite", "jeunes", 30, 42, "#6D28D9"),
+    Division.PRE_NATIONALE: LevelMeta("PRE NATIONALE", "Prénationale", "PN", "regional", 32, 46, "#0F766E"),
     Division.REGIONALE_1: LevelMeta("REGIONALE 1", "Régionale 1", "R1", "regional", 28, 50, "#0D9488"),
     Division.REGIONALE: LevelMeta("REGIONALE", "Régionale", "Rég.", "regional", 27, 51, "#0D9488"),
     Division.REGIONALE_2: LevelMeta("REGIONALE 2", "Régionale 2", "R2", "regional", 26, 54, "#14B8A6"),
@@ -66,15 +58,11 @@ LEVEL_META_MAP: dict[Division, LevelMeta] = {
     Division.JEUNES_REGIONALE: LevelMeta(
         "JEUNES REGIONALE", "Jeunes Régionale", "J. Rég.", "jeunes", 20, 62, "#7C3AED"
     ),
-    Division.PRE_REGIONALE: LevelMeta(
-        "PRE REGIONALE", "Pré-Régionale", "PR", "departemental", 18, 66, "#475569"
-    ),
+    Division.PRE_REGIONALE: LevelMeta("PRE REGIONALE", "Pré-Régionale", "PR", "departemental", 18, 66, "#475569"),
     Division.DEPARTEMENTALE_1: LevelMeta(
         "DEPARTEMENTALE 1", "Départementale 1", "D1", "departemental", 16, 70, "#64748B"
     ),
-    Division.DEPARTEMENTALE: LevelMeta(
-        "DEPARTEMENTALE", "Départementale", "Dép.", "departemental", 15, 71, "#64748B"
-    ),
+    Division.DEPARTEMENTALE: LevelMeta("DEPARTEMENTALE", "Départementale", "Dép.", "departemental", 15, 71, "#64748B"),
     Division.DEPARTEMENTALE_2: LevelMeta(
         "DEPARTEMENTALE 2", "Départementale 2", "D2", "departemental", 14, 74, "#64748B"
     ),
@@ -167,9 +155,7 @@ def build_smart_level_ladder(
         return []
 
     league_divs: set[Division] | None = (
-        {_parse_division(d) for d in league_divisions} - {Division.UNKNOWN}
-        if league_divisions is not None
-        else None
+        {_parse_division(d) for d in league_divisions} - {Division.UNKNOWN} if league_divisions is not None else None
     )
 
     ranks = {d: get_level_meta(d).rank for d in played}
@@ -188,9 +174,7 @@ def build_smart_level_ladder(
         for d in _NUMBERED_DEPT:
             r = get_level_meta(d).rank
             if min_d_rank < r < max_rank and (
-                league_divs is None
-                or d in league_divs
-                or d in (Division.DEPARTEMENTALE_1, Division.DEPARTEMENTALE_2)
+                league_divs is None or d in league_divs or d in (Division.DEPARTEMENTALE_1, Division.DEPARTEMENTALE_2)
             ):
                 included.add(d)
 
@@ -209,9 +193,7 @@ def build_smart_level_ladder(
         min_r_rank = min(get_level_meta(d).rank for d in played if d in _NUMBERED_REG)
         for d in _NUMBERED_REG:
             r = get_level_meta(d).rank
-            if min_r_rank < r < max_rank and (
-                league_divs is None or d in league_divs or d == Division.REGIONALE_1
-            ):
+            if min_r_rank < r < max_rank and (league_divs is None or d in league_divs or d == Division.REGIONALE_1):
                 included.add(d)
     else:
         # Player jumped across regional (e.g. D1/PR -> PN) without playing regional
@@ -221,9 +203,7 @@ def build_smart_level_ladder(
                 for d in _NUMBERED_REG:
                     if d in league_divs:
                         included.add(d)
-            elif (league_divs and Division.REGIONALE in league_divs) or (
-                not has_generic_d and not has_numbered_d
-            ):
+            elif (league_divs and Division.REGIONALE in league_divs) or (not has_generic_d and not has_numbered_d):
                 included.add(Division.REGIONALE)
 
     # 4. Pre-Nationale & National senior backbone
@@ -280,9 +260,8 @@ def competition_prestige_key(
         rank = meta.prestige
         # Distinguish CDF Pro > CDF Fédérale > CDF Masters
         if meta.division == "COUPE DE FRANCE":
-            if (
-                organizer_code == "ACJEUNES"
-                or any(tok in up for tok in ("M21", "M20", "M18", "M17", "M15", "M13", "M11", "JEUNE"))
+            if organizer_code == "ACJEUNES" or any(
+                tok in up for tok in ("M21", "M20", "M18", "M17", "M15", "M13", "M11", "JEUNE")
             ):
                 rank = 38
             elif "PRO" in up:
@@ -298,9 +277,24 @@ def competition_prestige_key(
         if "SUPERCOUPE" in up:
             best_div_rank = 13
         elif organizer_code == "AALNV":
-            if up.startswith("D2") or "2EME DIVISION" in up or "PRO B" in up or "VOLSTAR MASCULINE 2" in up or "LBM" in up:
+            if (
+                up.startswith("D2")
+                or "2EME DIVISION" in up
+                or "PRO B" in up
+                or "VOLSTAR MASCULINE 2" in up
+                or "LBM" in up
+            ):
                 best_div_rank = 12
-            elif up.startswith("D1") or "1ERE DIVISION" in up or "PRO A" in up or "LAM" in up or "LAF" in up or "VOLSTAR" in up or "ALTERNA" in up or "SAFORELLE" in up:
+            elif (
+                up.startswith("D1")
+                or "1ERE DIVISION" in up
+                or "PRO A" in up
+                or "LAM" in up
+                or "LAF" in up
+                or "VOLSTAR" in up
+                or "ALTERNA" in up
+                or "SAFORELLE" in up
+            ):
                 best_div_rank = 10
             else:
                 best_div_rank = 13
@@ -433,7 +427,12 @@ def extract_competition_series(
         cleaned = " ".join(cleaned.split()).strip(" -–")
 
     has_explicit_title = any(k in cleaned for k in ("COUPE DE FRANCE", "CHALLENGE DE FRANCE", "VOLLEYADES"))
-    if organizer_code == "ACJEUNES" and not has_explicit_title or organizer_code == "ACJEUNES" and "VOLLEYADES" in cleaned:
+    if (
+        organizer_code == "ACJEUNES"
+        and not has_explicit_title
+        or organizer_code == "ACJEUNES"
+        and "VOLLEYADES" in cleaned
+    ):
         for cand_code in [lead_code, *(list(pool_codes or ()))]:
             if mapped := acjeunes_series_title_for_pool_code(cand_code):
                 cleaned = mapped

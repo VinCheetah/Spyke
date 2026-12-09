@@ -129,21 +129,6 @@ def venue_cache_key(normalized_name: str | None, normalized_city: str | None) ->
     return f"venue:{nn}|{nc}"
 
 
-def query_cache_key(
-    *,
-    kind: str,
-    query: str,
-    postcode: str | None = None,
-    expected_department: str | None = None,
-    result_type: str | None = None,
-) -> str:
-    """Return canonical cache key for a BAN/Nominatim query."""
-    return (
-        f"q:{kind}|{normalize_key(query)}|{(postcode or '').strip()}|"
-        f"{(expected_department or '').strip().upper()}|{(result_type or '').strip().lower()}"
-    )
-
-
 class ReferenceCacheStore:
     """Thread-safe SQLite store persisting geocoding and club/logo state independently of ``spyke.db``."""
 
@@ -623,9 +608,7 @@ class ReferenceCacheStore:
                 "website_probes": 0,
             }
         with self._connect() as conn:
-            geo_rows = conn.execute(
-                "SELECT status, COUNT(*) AS cnt FROM geocode_cache GROUP BY status"
-            ).fetchall()
+            geo_rows = conn.execute("SELECT status, COUNT(*) AS cnt FROM geocode_cache GROUP BY status").fetchall()
             geo_by_st = {str(r["status"]): int(r["cnt"]) for r in geo_rows}
             clubs_total = int(conn.execute("SELECT COUNT(*) FROM club_cache").fetchone()[0])
             club_logo_rows = conn.execute(

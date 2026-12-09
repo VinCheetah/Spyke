@@ -7,7 +7,7 @@ from spyke.infrastructure.database.models.account import (
     UserSessionModel,
 )
 from spyke.infrastructure.database.models.analytics import (
-    DatabaseFacetStateModel,
+    DatabaseLayerStateModel,
     NewsItemModel,
     PlayerMatchRoleModel,
     PlayerRoleEstimateModel,
@@ -85,7 +85,7 @@ __all__ = [
     "CompetitionModel",
     "CompetitionStatisticsModel",
     "DataAnomalyModel",
-    "DatabaseFacetStateModel",
+    "DatabaseLayerStateModel",
     "EntityModel",
     "EntityResolutionModel",
     "EntitySeasonStatisticsModel",

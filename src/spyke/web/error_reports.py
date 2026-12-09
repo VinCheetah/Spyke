@@ -13,8 +13,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload, sessionmaker
 
-from spyke.infrastructure.database.models.models import ErrorReportCategoryModel, ErrorReportModel
+from spyke.infrastructure.database.models.models import ErrorReportCategoryModel, ErrorReportModel, UserAccountModel
 from spyke.web.auth import get_optional_user
+
+
+def _require_authenticated_user(request: Request, session: Session) -> UserAccountModel:
+    user = get_optional_user(request, session)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentification requise.")
+    return user
+
 
 PREDEFINED_ERROR_CATEGORIES: tuple[dict[str, Any], ...] = (
     {
@@ -267,7 +275,6 @@ def register_error_report_routes(app: FastAPI) -> None:
         session: DbSession,
         entity_type: str | None = None,
     ) -> dict[str, Any]:
-        ensure_default_error_categories(session)
         cats = list(session.scalars(select(ErrorReportCategoryModel)).all())
         counts = {
             int(cid): int(cnt)
@@ -279,7 +286,7 @@ def register_error_report_routes(app: FastAPI) -> None:
         }
         et_norm = entity_type.strip().lower() if entity_type and entity_type.strip() else None
 
-        def _sort_key(c: ErrorReportCategoryModel) -> tuple[int, int, str]:
+        def _sort_key(c: ErrorReportCategoryModel) -> tuple[int, int, int, str]:
             is_other = 1 if c.slug == "OTHER" else 0
             hints = {h.lower() for h in (c.entity_hints or [])}
             is_rec = 0 if (et_norm and et_norm in hints) else 1
@@ -287,10 +294,7 @@ def register_error_report_routes(app: FastAPI) -> None:
 
         cats.sort(key=_sort_key)
         return {
-            "categories": [
-                _serialize_category(c, entity_type=et_norm, reports_count=counts.get(c.id, 0))
-                for c in cats
-            ]
+            "categories": [_serialize_category(c, entity_type=et_norm, reports_count=counts.get(c.id, 0)) for c in cats]
         }
 
     @app.post("/api/error-reports/categories", status_code=201)
@@ -299,14 +303,13 @@ def register_error_report_routes(app: FastAPI) -> None:
         request: Request,
         session: DbSession,
     ) -> dict[str, Any]:
-        ensure_default_error_categories(session)
-        user = get_optional_user(request, session)
+        user = _require_authenticated_user(request, session)
         cat, created = _find_or_create_category(
             session,
             label=payload.label,
             description=payload.description,
             entity_hints=payload.entity_hints,
-            created_by_user_id=user.id if user else None,
+            created_by_user_id=user.id,
         )
         session.commit()
         return {"created": created, "category": _serialize_category(cat)}
@@ -323,8 +326,6 @@ def register_error_report_routes(app: FastAPI) -> None:
         page: Annotated[int, Query(ge=1)] = 1,
         per_page: Annotated[int, Query(ge=1, le=200)] = 40,
     ) -> dict[str, Any]:
-        ensure_default_error_categories(session)
-
         by_status = {
             st: int(cnt)
             for st, cnt in session.execute(
@@ -443,24 +444,14 @@ def register_error_report_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="Veuillez préciser un message d'erreur (3 caractères min.).")
 
         clean_entity_type = (
-            payload.entity_type.strip().lower()
-            if payload.entity_type and payload.entity_type.strip()
-            else None
+            payload.entity_type.strip().lower() if payload.entity_type and payload.entity_type.strip() else None
         )
         clean_entity_label = (
-            payload.entity_label.strip()[:255]
-            if payload.entity_label and payload.entity_label.strip()
-            else None
+            payload.entity_label.strip()[:255] if payload.entity_label and payload.entity_label.strip() else None
         )
-        clean_season = (
-            payload.season_code.strip()[:16]
-            if payload.season_code and payload.season_code.strip()
-            else None
-        )
+        clean_season = payload.season_code.strip()[:16] if payload.season_code and payload.season_code.strip() else None
         clean_expected = (
-            payload.expected_value.strip()
-            if payload.expected_value and payload.expected_value.strip()
-            else None
+            payload.expected_value.strip() if payload.expected_value and payload.expected_value.strip() else None
         )
 
         report = ErrorReportModel(
@@ -491,8 +482,10 @@ def register_error_report_routes(app: FastAPI) -> None:
     def api_update_error_report(
         report_id: int,
         payload: ErrorReportUpdatePayload,
+        request: Request,
         session: DbSession,
     ) -> dict[str, Any]:
+        _require_authenticated_user(request, session)
         report = session.scalar(
             select(ErrorReportModel)
             .options(joinedload(ErrorReportModel.category))
@@ -515,7 +508,8 @@ def register_error_report_routes(app: FastAPI) -> None:
         return {"report": _serialize_report(report)}
 
     @app.delete("/api/error-reports/{report_id}")
-    def api_delete_error_report(report_id: int, session: DbSession) -> dict[str, Any]:
+    def api_delete_error_report(report_id: int, request: Request, session: DbSession) -> dict[str, Any]:
+        _require_authenticated_user(request, session)
         report = session.get(ErrorReportModel, report_id)
         if report is None:
             raise HTTPException(status_code=404, detail="Signalement introuvable.")

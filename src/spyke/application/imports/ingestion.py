@@ -51,7 +51,6 @@ from spyke.infrastructure.database.models.models import (
     ClubModel,
     CompetitionModel,
     DataAnomalyModel,
-    DatabaseFacetStateModel,
     EntityModel,
     ImportRunModel,
     ImportStepModel,
@@ -209,6 +208,7 @@ class IngestionReport:
     total_duration_s: float
     stages: list[StageTiming] = field(default_factory=lambda: list[StageTiming]())
     counts: dict[str, int] = field(default_factory=lambda: dict[str, int]())
+    changed_match_ids: list[int] = field(default_factory=lambda: list[int]())
 
 
 class SpykeIngestionService:
@@ -236,6 +236,7 @@ class SpykeIngestionService:
         force_update: bool = False,
         on_stage: Callable[[str, int, float], None] | None = None,
         on_stage_start: Callable[[str], None] | None = None,
+        on_stats_progress: Callable[[str, int, int, str], None] | None = None,
     ) -> IngestionReport:
         """Execute the full 10-stage cleaning and bulk persistence pipeline."""
         total_start = time.perf_counter()
@@ -352,6 +353,7 @@ class SpykeIngestionService:
                 newly_inserted_match_ids,
             ),
         )
+
         def _run_match_details_and_formats() -> int:
             cnt = self._ingest_match_details(
                 dataset,
@@ -367,25 +369,43 @@ class SpykeIngestionService:
             )
             self._refine_pool_match_formats(ingested_match_ids)
             if dataset.lnv_reports:
-                counts["pro_data"] = self._ingest_pro_data(
+                pro_changed_ids = self._ingest_pro_data(
                     dataset,
                     season_by_code,
                     entity_by_code,
                     match_by_key,
                 )
+                counts["pro_data"] = len(pro_changed_ids)
+                if pro_changed_ids:
+                    existing_ing = set(ingested_match_ids)
+                    for mid in pro_changed_ids:
+                        if mid not in existing_ing:
+                            ingested_match_ids.append(mid)
+                            existing_ing.add(mid)
             return cnt
 
         run_stage("match_details", _run_match_details_and_formats)
+        changed_match_ids = list(dict.fromkeys(ingested_match_ids))
+        counts["matches_changed"] = len(changed_match_ids)
         if not skip_statistics:
-            run_stage("statistics", lambda: self._compute_statistics(ingested_match_ids))
+            run_stage(
+                "statistics",
+                lambda: self._compute_statistics(changed_match_ids, on_progress=on_stats_progress),
+            )
 
         finished_at = datetime.now(UTC)
         run.status = "DONE"
         run.finished_at = finished_at
         run.seen_count = len(dataset.matches) + len(dataset.fdmes)
-        run.success_count = counts.get("matches", 0)
+        run.success_count = len(changed_match_ids)
         total_dur = time.perf_counter() - total_start
-        self._update_ingestion_facet_state(finished_at, total_dur, run.id, counts)
+        self._update_ingestion_layer_state(
+            finished_at,
+            total_dur,
+            run.id,
+            counts,
+            data_mutated=bool(changed_match_ids) or force_update,
+        )
         self.session.commit()
 
         return IngestionReport(
@@ -393,44 +413,42 @@ class SpykeIngestionService:
             total_duration_s=total_dur,
             stages=stages,
             counts=counts,
+            changed_match_ids=changed_match_ids,
         )
 
-    def _update_ingestion_facet_state(
+    def _update_ingestion_layer_state(
         self,
         finished_at: datetime,
         duration_s: float,
         run_id: int,
         counts: dict[str, int],
+        *,
+        data_mutated: bool = True,
     ) -> None:
+        from spyke.application.database.layers import upsert_layer_state
+        from spyke.infrastructure.database.models.models import DatabaseLayerStateModel
+
+        existing = self.session.scalar(
+            select(DatabaseLayerStateModel).where(DatabaseLayerStateModel.layer == "ingestion")
+        )
+        if existing is not None and not data_mutated:
+            return
+
         total_m = int(self.session.scalar(select(func.count(MatchModel.id))) or 0)
         fdme_m = int(self.session.scalar(select(func.count(MatchModel.id)).where(MatchModel.has_fdme.is_(True))) or 0)
         cov = round(fdme_m / total_m * 100.0, 2) if total_m > 0 else None
-        existing = self.session.scalar(
-            select(DatabaseFacetStateModel).where(DatabaseFacetStateModel.facet == "ingestion")
+        upsert_layer_state(
+            self.session,
+            layer="ingestion",
+            status="READY",
+            last_run_at=finished_at,
+            duration_s=duration_s,
+            items_total=total_m,
+            items_covered=fdme_m,
+            coverage_pct=cov,
+            version="2026.2",
+            details={"last_run_id": run_id, "stage_counts": dict(counts)},
         )
-        details = {"last_run_id": run_id, "stage_counts": dict(counts)}
-        if existing is None:
-            self.session.add(
-                DatabaseFacetStateModel(
-                    facet="ingestion",
-                    status="READY",
-                    last_run_at=finished_at,
-                    duration_s=round(duration_s, 3),
-                    items_total=total_m,
-                    items_covered=fdme_m,
-                    coverage_pct=cov,
-                    version="2026.2",
-                    details=details,
-                )
-            )
-        else:
-            existing.status = "READY"
-            existing.last_run_at = finished_at
-            existing.duration_s = round(duration_s, 3)
-            existing.items_total = total_m
-            existing.items_covered = fdme_m
-            existing.coverage_pct = cov
-            existing.details = details
 
     # ── Stage 1: Seasons ─────────────────────────────────────────────────────
     def _ingest_seasons(
@@ -782,9 +800,7 @@ class SpykeIngestionService:
             cleaned_corr = clean_person_name(rec.correspondant) or (cached_c.correspondent if cached_c else None)
             cleaned_pres = adr_president_by_club.get(cc) or (cached_c.president if cached_c else None)
             cleaned_colors = (
-                clean_colors(rec.colors)
-                or adr_colors_by_club.get(cc, [])
-                or (cached_c.colors if cached_c else [])
+                clean_colors(rec.colors) or adr_colors_by_club.get(cc, []) or (cached_c.colors if cached_c else [])
             )
             dept_hint = cc[1:3] if cc.startswith("0") else cc[:2]
             parsed_addr = parse_french_address(rec.headquarters_address, department_hint=dept_hint)
@@ -1067,9 +1083,7 @@ class SpykeIngestionService:
                 )
                 raw_cat = phr.category if phr and phr.category else (hint.category if hint else None)
                 raw_gen = phr.gender if phr and phr.gender else (hint.gender if hint else None)
-                cat = determine_category(
-                    comp_name, p_name, p_code, raw_category=raw_cat, entity_code=ent_code
-                )
+                cat = determine_category(comp_name, p_name, p_code, raw_category=raw_cat, entity_code=ent_code)
                 info = determine_competition_info(
                     echelon,
                     cat,
@@ -1800,8 +1814,7 @@ class SpykeIngestionService:
             )
         }
         entity_codes_by_id = {
-            row.id: row.code_ffvb
-            for row in self.session.execute(select(EntityModel.id, EntityModel.code_ffvb))
+            row.id: row.code_ffvb for row in self.session.execute(select(EntityModel.id, EntityModel.code_ffvb))
         }
 
         to_insert: list[dict[str, Any]] = []
@@ -1962,9 +1975,7 @@ class SpykeIngestionService:
                             "field_name": "scheduled_date",
                             "original_value": orig_iso,
                             "corrected_value": "NULL",
-                            "description": (
-                                f"Date factice FFVB ({orig_iso}) supprimée pour la saison {s_code}."
-                            ),
+                            "description": (f"Date factice FFVB ({orig_iso}) supprimée pour la saison {s_code}."),
                             "source": "ingestion",
                             "detected_at": now_utc,
                         },
@@ -2313,9 +2324,7 @@ class SpykeIngestionService:
                 match_teams[row.id] = (row.home_team_id, row.away_team_id)
 
         detail_keys = [
-            k
-            for k in sorted(set(cal_by_key.keys()) | set(fdme_by_key.keys()))
-            if match_by_key.get(k) in ingested_set
+            k for k in sorted(set(cal_by_key.keys()) | set(fdme_by_key.keys())) if match_by_key.get(k) in ingested_set
         ]
 
         total_written = 0
@@ -2684,44 +2693,61 @@ class SpykeIngestionService:
             for c in self.session.scalars(select(CompetitionModel).where(CompetitionModel.id.in_(ch))).all()
         }
 
+        # Batch-load all played matches, sets, and max starters across all affected pools (eliminates N+1 queries)
+        matches_by_pool: dict[int, list[tuple[int, int | None, int | None]]] = defaultdict(list)
+        all_match_ids: list[int] = []
+        match_to_pool: dict[int, int] = {}
+        for ch in _chunks(sorted(pool_ids), 450):
+            for r in self.session.execute(
+                select(MatchModel.id, MatchModel.pool_id, MatchModel.home_sets, MatchModel.away_sets).where(
+                    MatchModel.pool_id.in_(ch),
+                    MatchModel.status == MatchStatus.PLAYED,
+                )
+            ).all():
+                matches_by_pool[r.pool_id].append((r.id, r.home_sets, r.away_sets))
+                all_match_ids.append(r.id)
+                match_to_pool[r.id] = r.pool_id
+
+        sets_by_match: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
+        max_starters_by_pool: dict[int, int] = defaultdict(int)
+        for ch in _chunks(all_match_ids, 450):
+            for ms_mid, ms_num, ms_hs, ms_as in self.session.execute(
+                select(
+                    MatchSetModel.match_id, MatchSetModel.number, MatchSetModel.home_score, MatchSetModel.away_score
+                ).where(MatchSetModel.match_id.in_(ch))
+            ).all():
+                sets_by_match[ms_mid].append((ms_num, ms_hs, ms_as))
+            for mst_row in self.session.execute(
+                select(
+                    MatchSetModel.match_id,
+                    MatchSetTeamModel.pos_1_player_id,
+                    MatchSetTeamModel.pos_2_player_id,
+                    MatchSetTeamModel.pos_3_player_id,
+                    MatchSetTeamModel.pos_4_player_id,
+                    MatchSetTeamModel.pos_5_player_id,
+                    MatchSetTeamModel.pos_6_player_id,
+                )
+                .join(MatchSetModel, MatchSetTeamModel.match_set_id == MatchSetModel.id)
+                .where(MatchSetModel.match_id.in_(ch))
+            ).all():
+                pid_for_match = match_to_pool.get(mst_row[0])
+                if pid_for_match is not None:
+                    cnt = sum(1 for val in mst_row[1:] if val is not None)
+                    if cnt > max_starters_by_pool[pid_for_match]:
+                        max_starters_by_pool[pid_for_match] = cnt
+
         upd_rows: list[dict[str, Any]] = []
         for pid, pool in pools.items():
-            matches = list(
-                self.session.execute(
-                    select(MatchModel.id, MatchModel.home_sets, MatchModel.away_sets)
-                    .where(MatchModel.pool_id == pid, MatchModel.status == MatchStatus.PLAYED)
-                ).all()
-            )
-            if not matches:
+            pool_matches = matches_by_pool.get(pid)
+            if not pool_matches:
                 continue
-            m_ids = [r.id for r in matches]
-            sets_by_match: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
-            max_starters = 0
-            for ch in _chunks(m_ids, 450):
-                for ms_mid, ms_num, ms_hs, ms_as in self.session.execute(
-                    select(MatchSetModel.match_id, MatchSetModel.number, MatchSetModel.home_score, MatchSetModel.away_score)
-                    .where(MatchSetModel.match_id.in_(ch))
-                ).all():
-                    sets_by_match[ms_mid].append((ms_num, ms_hs, ms_as))
-                for mst_row in self.session.execute(
-                    select(
-                        MatchSetTeamModel.pos_1_player_id,
-                        MatchSetTeamModel.pos_2_player_id,
-                        MatchSetTeamModel.pos_3_player_id,
-                        MatchSetTeamModel.pos_4_player_id,
-                        MatchSetTeamModel.pos_5_player_id,
-                        MatchSetTeamModel.pos_6_player_id,
-                    )
-                    .join(MatchSetModel, MatchSetTeamModel.match_set_id == MatchSetModel.id)
-                    .where(MatchSetModel.match_id.in_(ch))
-                ).all():
-                    cnt = sum(1 for val in mst_row if val is not None)
-                    if cnt > max_starters:
-                        max_starters = cnt
-
-            match_scores = [(r.home_sets, r.away_sets, sets_by_match.get(r.id, [])) for r in matches]
+            max_starters = max_starters_by_pool.get(pid, 0)
+            match_scores = [(hs, as_, sets_by_match.get(mid, [])) for mid, hs, as_ in pool_matches]
             txt = f"{comp_names.get(pool.competition_id, '')} {pool.name}".upper()
-            has_explicit_fmt = any(tok in txt for tok in ("2X2", "3X3", "4X4", "6X6", "2/2", "3/3", "4/4", "6/6", "2*2", "3*3", "4*4", "6*6"))
+            has_explicit_fmt = any(
+                tok in txt
+                for tok in ("2X2", "3X3", "4X4", "6X6", "2/2", "3/3", "4/4", "6/6", "2*2", "3*3", "4*4", "6*6")
+            )
             new_fmt, new_stw, new_pps, new_tb = infer_pool_match_format(
                 base_format=pool.play_format,
                 base_sets_to_win=pool.sets_to_win,
@@ -2757,15 +2783,15 @@ class SpykeIngestionService:
         season_by_code: dict[str, int],
         entity_by_code: dict[str, int],
         match_by_key: dict[tuple[int, int, str], int],
-    ) -> int:
+    ) -> list[int]:
         """Persist LNV DataProject box scores, rallies, MVP, and spectators onto ``match_pro_data``."""
         if not dataset.lnv_reports:
-            return 0
+            return []
         org_id = entity_by_code.get("AALNV")
         if org_id is None:
             org_id = self.session.scalar(select(EntityModel.id).where(EntityModel.code_ffvb == "AALNV"))
         if org_id is None:
-            return 0
+            return []
 
         resolved_pairs: list[tuple[int, dict[str, Any]]] = []
         missing_keys: list[tuple[int, str]] = []
@@ -2797,7 +2823,7 @@ class SpykeIngestionService:
                         resolved_pairs.append((row.id, raw_by_sm[(sid, row.code)]))
 
         if not resolved_pairs:
-            return 0
+            return []
 
         match_ids = [mid for mid, _rep in resolved_pairs]
         # Preload match participants for MVP resolution ("Tess BAKANA" <-> "BAKANA Tess")
@@ -2819,7 +2845,7 @@ class SpykeIngestionService:
         }
 
         now_utc = datetime.now(UTC)
-        count = 0
+        changed_ids: list[int] = []
         for mid, raw_rep in resolved_pairs:
             rep = raw_rep.to_dict() if hasattr(raw_rep, "to_dict") else raw_rep
             mvp_name = rep.get("mvp_name")
@@ -2832,46 +2858,59 @@ class SpykeIngestionService:
                         mvp_pid = pid
                         break
 
+            new_fields: dict[str, Any] = {
+                "dataproject_match_id": rep.get("match_id"),
+                "comp_id": rep.get("comp_id"),
+                "cid": rep.get("cid"),
+                "pid": rep.get("pid"),
+                "dataproject_url": rep.get("url"),
+                "scoresheet_pdf_url": rep.get("scoresheet_pdf_url"),
+                "datavolley_pdf_url": rep.get("datavolley_pdf_url"),
+                "spectators": rep.get("spectators"),
+                "mvp_name": mvp_name,
+                "mvp_person_id": mvp_pid,
+                "home_coach_name": rep.get("home_coach"),
+                "away_coach_name": rep.get("away_coach"),
+                "partial_scores": dict(rep.get("partial_scores") or {}),
+                "set_durations": dict(rep.get("set_durations") or {}),
+                "home_players_stats": list(rep.get("home_players") or []),
+                "away_players_stats": list(rep.get("away_players") or []),
+                "rallies_by_set": dict(rep.get("rallies_by_set") or {}),
+            }
+
             pro_row = existing_pro.get(mid)
+            is_new = pro_row is None
             if pro_row is None:
                 pro_row = MatchProDataModel(match_id=mid)
                 self.session.add(pro_row)
 
-            pro_row.dataproject_match_id = rep.get("match_id")
-            pro_row.comp_id = rep.get("comp_id")
-            pro_row.cid = rep.get("cid")
-            pro_row.pid = rep.get("pid")
-            pro_row.dataproject_url = rep.get("url")
-            pro_row.scoresheet_pdf_url = rep.get("scoresheet_pdf_url")
-            pro_row.datavolley_pdf_url = rep.get("datavolley_pdf_url")
-            pro_row.spectators = rep.get("spectators")
-            pro_row.mvp_name = mvp_name
-            pro_row.mvp_person_id = mvp_pid
-            pro_row.home_coach_name = rep.get("home_coach")
-            pro_row.away_coach_name = rep.get("away_coach")
-            pro_row.partial_scores = dict(rep.get("partial_scores") or {})
-            pro_row.set_durations = dict(rep.get("set_durations") or {})
-            pro_row.home_players_stats = list(rep.get("home_players") or [])
-            pro_row.away_players_stats = list(rep.get("away_players") or [])
-            pro_row.rallies_by_set = dict(rep.get("rallies_by_set") or {})
-            pro_row.updated_at = now_utc
-            count += 1
+            if is_new or self._force_update or any(getattr(pro_row, k) != v for k, v in new_fields.items()):
+                for k, v in new_fields.items():
+                    setattr(pro_row, k, v)
+                pro_row.updated_at = now_utc
+                changed_ids.append(mid)
 
-        self.session.flush()
-        return count
+        if changed_ids:
+            self.session.flush()
+        return changed_ids
 
     # ── Stage 10: Derived Statistics ─────────────────────────────────────────
-    def _compute_statistics(self, ingested_match_ids: Sequence[int]) -> int:
+    def _compute_statistics(
+        self,
+        ingested_match_ids: Sequence[int],
+        *,
+        on_progress: Callable[[str, int, int, str], None] | None = None,
+    ) -> int:
         """Compute derived statistics incrementally when possible, or rebuild all on fresh/full runs."""
         has_existing_stats = self.session.scalar(select(MatchStatisticsModel.id).limit(1)) is not None
         if not has_existing_stats:
-            report = StatisticsEngine(self.session).recompute_all()
+            report = StatisticsEngine(self.session).recompute_all(on_progress=on_progress)
             return report.total_rows_written
         if not ingested_match_ids:
             return 0
         total_matches = self.session.scalar(select(func.count(MatchModel.id))) or 0
         if len(set(ingested_match_ids)) >= total_matches:
-            report = StatisticsEngine(self.session).recompute_all()
+            report = StatisticsEngine(self.session).recompute_all(on_progress=on_progress)
         else:
-            report = StatisticsEngine(self.session).recompute_incremental(ingested_match_ids)
+            report = StatisticsEngine(self.session).recompute_incremental(ingested_match_ids, on_progress=on_progress)
         return report.total_rows_written

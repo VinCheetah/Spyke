@@ -73,9 +73,15 @@ DbSession = Annotated[Session, Depends(_get_db)]
 
 
 def _decode_base64_image(raw: str) -> bytes:
+    from spyke.infrastructure.logos.image_utils import MAX_LOGO_BYTES
+
     payload = raw.strip()
     if payload.startswith("data:") and "," in payload:
         payload = payload.split(",", 1)[1]
+    # Base64 expands bytes by 4/3; reject oversized payloads before decoding into memory
+    max_b64_len = ((MAX_LOGO_BYTES + 2) // 3) * 4 + 1024
+    if len(payload) > max_b64_len:
+        raise HTTPException(status_code=413, detail="Image trop volumineuse (max 8 Mo).")
     try:
         return base64.b64decode(payload, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -113,10 +119,16 @@ def create_logos_app(
         if resolved is None:
             raise HTTPException(status_code=404, detail=f"Logo indisponible pour le club #{club_id}")
         file_path, mime = resolved
+        headers = {
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if mime == "image/svg+xml":
+            headers["Content-Security-Policy"] = "sandbox"
         return FileResponse(
             str(file_path),
             media_type=mime,
-            headers={"Cache-Control": "no-cache"},
+            headers=headers,
         )
 
     @app.get("/api/logos/review")
@@ -134,7 +146,7 @@ def create_logos_app(
         sort_by: str = "priority",
         sort_dir: str = "asc",
         page: Annotated[int, Query(ge=1)] = 1,
-        per_page: Annotated[int, Query(ge=1, le=200)] = 40,
+        per_page: Annotated[int, Query(ge=1, le=100)] = 40,
     ) -> dict[str, Any]:
         return list_logos_for_review(
             session,

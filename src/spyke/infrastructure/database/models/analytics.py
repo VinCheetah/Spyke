@@ -1,4 +1,4 @@
-"""ORM models for precomputed analytics snapshots, database facet states, news digests, and player role estimates."""
+"""ORM models for precomputed analytics snapshots, database layer states, news digests, and player role estimates."""
 
 from __future__ import annotations
 
@@ -29,13 +29,13 @@ class PrecomputedAnalyticsModel(Base):
     )
 
 
-class DatabaseFacetStateModel(Base):
-    """Tracked execution status, freshness, and coverage metrics for each database management facet."""
+class DatabaseLayerStateModel(Base):
+    """Tracked execution status, freshness, and coverage metrics for each database layer."""
 
-    __tablename__ = "database_facet_state"
+    __tablename__ = "database_layer_state"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    facet: Mapped[str] = mapped_column(String(32), nullable=False, unique=True, index=True)
+    layer: Mapped[str] = mapped_column(String(32), nullable=False, unique=True, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="READY")
     last_run_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False

@@ -810,7 +810,19 @@ def test_error_reporting_categories_and_crud() -> None:
     assert custom_payload["category"]["label"] == "Horaire de gymnase erroné"
     report_2 = custom_payload["report"]
 
-    # 4. Creating the same custom category (case/accent insensitive) reuses existing one
+    # 4. Unauthenticated mutations on categories/reports are rejected (401)
+    assert client.post("/api/error-reports/categories", json={"label": "Test"}).status_code == 401
+    assert client.patch(f"/api/error-reports/{report_1['id']}", json={"status": "RESOLVED"}).status_code == 401
+    assert client.delete(f"/api/error-reports/{report_2['id']}").status_code == 401
+
+    # Sign in to manage categories & reports
+    reg = client.post(
+        "/api/auth/register",
+        json={"email": "moderator@spyke.fr", "password": "ModeratorPassword123!"},
+    )
+    assert reg.status_code == 201
+
+    # Creating the same custom category (case/accent insensitive) reuses existing one
     res_dup = client.post(
         "/api/error-reports/categories",
         json={"label": "  horaire de gymnase errone "},

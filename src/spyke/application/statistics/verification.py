@@ -1249,8 +1249,7 @@ class _MatchReplayBuilder:
                     set_number=s.number,
                     kind="SUBSTITUTION",
                     title=(
-                        f"Remplacement {eq_lbl} P{sub.position} : "
-                        f"#{sub.player_in or '?'} ↔ #{sub.player_out or '?'}"
+                        f"Remplacement {eq_lbl} P{sub.position} : #{sub.player_in or '?'} ↔ #{sub.player_out or '?'}"
                     ),
                     description=(
                         f"Entrée #{sub.player_in or '?'} {in_name} / Sortie #{sub.player_out or '?'} {out_name} "
@@ -1321,8 +1320,7 @@ class _MatchReplayBuilder:
                 if psc.triggered:
                     continue
                 if not force_flush and not (
-                    psc.has_score
-                    and ((psc.home_score == cur_h and psc.away_score == cur_a) or cur_tot > psc.total)
+                    psc.has_score and ((psc.home_score == cur_h and psc.away_score == cur_a) or cur_tot > psc.total)
                 ):
                     continue
                 psc.triggered = True
@@ -1636,8 +1634,7 @@ class _MatchReplayBuilder:
             kind="MATCH_END",
             title=f"Fin du Match — {self.home_sets_won} - {self.away_sets_won}",
             description=(
-                f"Score final : {self.home_name} {self.home_sets_won} - "
-                f"{self.away_sets_won} {self.away_name}."
+                f"Score final : {self.home_name} {self.home_sets_won} - {self.away_sets_won} {self.away_name}."
             ),
             side=self.analysis.winner_side,
             cur_h=final_h,

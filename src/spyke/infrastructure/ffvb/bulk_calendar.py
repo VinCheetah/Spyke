@@ -149,8 +149,15 @@ class BulkCalendarDownloader:
         self.archive = archive
         self._external_engine = engine
         self._transport = transport
-        self._global_sem = asyncio.Semaphore(max(1, config.concurrency))
-        self._heavy_sem = asyncio.Semaphore(max(1, config.heavy_concurrency))
+        self._global_sem: asyncio.Semaphore | None = None
+        self._heavy_sem: asyncio.Semaphore | None = None
+
+    def _get_semaphores(self) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
+        if self._global_sem is None:
+            self._global_sem = asyncio.Semaphore(max(1, self.config.concurrency))
+        if self._heavy_sem is None:
+            self._heavy_sem = asyncio.Semaphore(max(1, self.config.heavy_concurrency))
+        return self._global_sem, self._heavy_sem
 
     def build_tasks(
         self,
@@ -300,12 +307,13 @@ class BulkCalendarDownloader:
                     )
 
         t0 = time.perf_counter()
+        global_sem, heavy_sem = self._get_semaphores()
         try:
             if task.is_heavy:
-                async with self._heavy_sem, self._global_sem:
+                async with heavy_sem, global_sem:
                     raw_bytes, url, content_type, status_code = await self._fetch_export_with_retry(engine, task)
             else:
-                async with self._global_sem:
+                async with global_sem:
                     raw_bytes, url, content_type, status_code = await self._fetch_export_with_retry(engine, task)
         except Exception as exc:
             return CalendarDownloadResult(
@@ -398,10 +406,15 @@ class BulkCalendarDownloader:
                 on_task_done(res)
             return res
 
+        # Reset semaphores so they bind cleanly to the active event loop
+        self._global_sem = None
+        self._heavy_sem = None
+
         try:
-            async with engine:
-                results = await asyncio.gather(*(worker(t) for t in tasks))
-                return list(results)
+            if owns_engine:
+                await engine.initialize()
+            results = await asyncio.gather(*(worker(t) for t in tasks))
+            return list(results)
         finally:
             if owns_engine:
                 await engine.close()

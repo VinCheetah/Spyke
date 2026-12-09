@@ -402,11 +402,7 @@ def test_incremental_statistics_multi_entity_exact_parity() -> None:
         for m in models:
             rows = sorted(
                 json.dumps(
-                    {
-                        k: v
-                        for k, v in vars(obj).items()
-                        if not k.startswith("_") and k not in {"id", "computed_at"}
-                    },
+                    {k: v for k, v in vars(obj).items() if not k.startswith("_") and k not in {"id", "computed_at"}},
                     sort_keys=True,
                     default=str,
                 )

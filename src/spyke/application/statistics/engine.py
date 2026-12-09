@@ -34,7 +34,7 @@ from spyke.infrastructure.database.models.models import (
     CompetitionModel,
     CompetitionStatisticsModel,
     DataAnomalyModel,
-    DatabaseFacetStateModel,
+    DatabaseLayerStateModel,
     EntityModel,
     EntitySeasonStatisticsModel,
     EntityStatisticsModel,
@@ -55,7 +55,6 @@ from spyke.infrastructure.database.models.models import (
     PlayerSeasonStatisticsModel,
     PoolModel,
     PoolStatisticsModel,
-    PrecomputedAnalyticsModel,
     RefereeCareerStatisticsModel,
     RefereeSeasonStatisticsModel,
     SeasonModel,
@@ -472,7 +471,7 @@ class StatisticsEngine:
 
         self.session.flush()
         elapsed = time.perf_counter() - t0
-        self._update_statistics_facet(mode="full", duration_s=elapsed, counts=counts, stage_timings=stage_timings)
+        self._update_statistics_layer(mode="full", duration_s=elapsed, counts=counts, stage_timings=stage_timings)
         return StatisticsComputeReport(
             mode="full",
             duration_s=elapsed,
@@ -526,7 +525,7 @@ class StatisticsEngine:
 
         self.session.flush()
         elapsed = time.perf_counter() - t0
-        self._update_statistics_facet(
+        self._update_statistics_layer(
             mode="incremental", duration_s=elapsed, counts=counts, stage_timings=stage_timings
         )
         return StatisticsComputeReport(
@@ -538,7 +537,7 @@ class StatisticsEngine:
             stage_timings=stage_timings,
         )
 
-    def _update_statistics_facet(
+    def _update_statistics_layer(
         self,
         *,
         mode: str,
@@ -546,7 +545,7 @@ class StatisticsEngine:
         counts: dict[str, int],
         stage_timings: dict[str, float] | None = None,
     ) -> None:
-        """Persist fresh statistics facet telemetry and invalidate stale precomputed UI snapshots."""
+        """Persist fresh statistics layer telemetry and mark precomputed UI snapshots as STALE."""
         now_utc = datetime.now(UTC)
         total_playable = int(
             self.session.scalar(
@@ -557,40 +556,27 @@ class StatisticsEngine:
         covered_stats = int(self.session.scalar(select(func.count(MatchStatisticsModel.id))) or 0)
         cov = round(min(100.0, covered_stats / total_playable * 100.0), 2) if total_playable > 0 else None
 
-        existing = self.session.scalar(
-            select(DatabaseFacetStateModel).where(DatabaseFacetStateModel.facet == "statistics")
-        )
+        from spyke.application.database.layers import upsert_layer_state
+
         details: dict[str, Any] = {"mode": mode, "last_counts": dict(counts)}
         if stage_timings:
             details["stage_timings"] = dict(stage_timings)
-        if existing is None:
-            self.session.add(
-                DatabaseFacetStateModel(
-                    facet="statistics",
-                    status="READY",
-                    last_run_at=now_utc,
-                    duration_s=round(duration_s, 3),
-                    items_total=total_playable,
-                    items_covered=covered_stats,
-                    coverage_pct=cov,
-                    version=STATISTICS_VERSION,
-                    details=details,
-                )
-            )
-        else:
-            existing.status = "READY"
-            existing.last_run_at = now_utc
-            existing.duration_s = round(duration_s, 3)
-            existing.items_total = total_playable
-            existing.items_covered = covered_stats
-            existing.coverage_pct = cov
-            existing.version = STATISTICS_VERSION
-            existing.details = details
+        upsert_layer_state(
+            self.session,
+            layer="statistics",
+            status="READY",
+            last_run_at=now_utc,
+            duration_s=duration_s,
+            items_total=total_playable,
+            items_covered=covered_stats,
+            coverage_pct=cov,
+            version=STATISTICS_VERSION,
+            details=details,
+        )
 
-        # Mark global_analytics as stale & clear cached UI snapshots so the UI stays consistent
-        self.session.execute(delete(PrecomputedAnalyticsModel))
+        # Mark global_analytics as stale while keeping existing snapshots warm until next precompute
         ga_state = self.session.scalar(
-            select(DatabaseFacetStateModel).where(DatabaseFacetStateModel.facet == "global_analytics")
+            select(DatabaseLayerStateModel).where(DatabaseLayerStateModel.layer == "global_analytics")
         )
         if ga_state is not None:
             ga_state.status = "STALE"
@@ -1796,9 +1782,7 @@ class StatisticsEngine:
                 base["youth_source_matches"] = 0
             return base
 
-        coach_match_person_set: set[tuple[int, int]] = {
-            (mid, pid) for (mid, _ts, pid) in coach_match_roles
-        }
+        coach_match_person_set: set[tuple[int, int]] = {(mid, pid) for (mid, _ts, pid) in coach_match_roles}
 
         ts_players_listed: dict[int, set[int]] = defaultdict(set)
         ts_players_used: dict[int, set[int]] = defaultdict(set)
@@ -2210,6 +2194,7 @@ class StatisticsEngine:
 
         # ── 2. PlayerSeasonStatistics & PlayerCareerStatistics ───────────────
         _mark_agg(4, "agrégation joueurs", "team_stats")
+
         def _build_player_metrics(st: dict[str, Any], *, include_version: bool) -> dict[str, Any]:
             srv_dist = _finalize_int_dist(st["srv_dist"])
             bp_dist = _finalize_int_dist(st["bp_dist"])

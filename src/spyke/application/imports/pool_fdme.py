@@ -93,10 +93,13 @@ class PoolFdmeImporter(BaseImporter[PoolHeaderRecord, PoolModel]):
         on_progress: Callable[[DocumentDownloadResult], None] | None = None,
         on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
         downloader: BulkDocumentDownloader | None = None,
+        tasks: list[DocumentTask] | None = None,
     ) -> dict[tuple[str, str, str], PoolHeaderRecord]:
         """Download and extract age category / gender headers for all pools."""
-        tasks = self.build_tasks(competitions, matches, endpoint=self.client.endpoints.fdme)
-        if not tasks:
+        resolved_tasks = (
+            tasks if tasks is not None else self.build_tasks(competitions, matches, endpoint=self.client.endpoints.fdme)
+        )
+        if not resolved_tasks:
             self.last_summary = None
             return {}
 
@@ -134,7 +137,7 @@ class PoolFdmeImporter(BaseImporter[PoolHeaderRecord, PoolModel]):
                 on_progress(res)
 
         summary = await active_downloader.download(
-            tasks,
+            resolved_tasks,
             validator=_validate_pool_fdme_pdf,
             on_document=handle_document,
             on_telemetry=on_telemetry,
@@ -155,6 +158,7 @@ class PoolFdmeImporter(BaseImporter[PoolHeaderRecord, PoolModel]):
         on_progress: Callable[[DocumentDownloadResult], None] | None = None,
         on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
         downloader: BulkDocumentDownloader | None = None,
+        tasks: list[DocumentTask] | None = None,
     ) -> dict[tuple[str, str, str], PoolHeaderRecord]:
         """Synchronous wrapper around ``get_pool_headers_async``."""
         return run_async(
@@ -168,5 +172,6 @@ class PoolFdmeImporter(BaseImporter[PoolHeaderRecord, PoolModel]):
                 on_progress=on_progress,
                 on_telemetry=on_telemetry,
                 downloader=downloader,
+                tasks=tasks,
             )
         )

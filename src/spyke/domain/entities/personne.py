@@ -28,13 +28,6 @@ class Player:
 
 
 @dataclass
-class Referee:
-    id: RefereeId
-    person_id: PersonId
-    ligue: str | None = None
-
-
-@dataclass
 class Coach:
     id: CoachId
     person_id: PersonId

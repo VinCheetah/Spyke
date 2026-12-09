@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import dataclass, field
 from typing import Annotated, Any, cast
 
 import typer
@@ -15,13 +16,15 @@ from rich import box
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
+from rich.progress import Progress
 from rich.table import Table
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import exists, func, inspect, select, text
 from sqlalchemy.engine import Engine, make_url
 
 from spyke.application.cleaning.verification import audit_database_quality
+from spyke.application.database.layers import REFRESH_PIPELINE_STEPS, DatabaseLayerManager
 from spyke.application.imports.archive_loader import load_dataset_from_archive
-from spyke.application.imports.ingestion import SpykeIngestionService, StageTiming
+from spyke.application.imports.ingestion import SpykeIngestionService
 from spyke.application.statistics.engine import StatisticsEngine
 from spyke.cli.args import EntityParam, SeasonParam
 from spyke.cli.shared.arg_resolver import resolve_seasons
@@ -43,7 +46,14 @@ from spyke.cli.shared.db_inspector import (
     get_tables_overview,
     serialize_value,
 )
-from spyke.cli.shared.progress import FacetProgressTracker, format_duration, make_facet_progress, track_facet_progress
+from spyke.cli.shared.progress import (
+    StageProgressTracker,
+    format_duration,
+    make_progress,
+    render_coverage_bar,
+    status_badge,
+    track_progress,
+)
 from spyke.infrastructure.database.models.models import (
     AddressModel,
     ClubModel,
@@ -53,7 +63,7 @@ from spyke.infrastructure.database.models.models import (
     CoachSeasonStatisticsModel,
     CompetitionModel,
     CompetitionStatisticsModel,
-    DatabaseFacetStateModel,
+    DatabaseLayerStateModel,
     EntityModel,
     EntityResolutionModel,
     EntitySeasonStatisticsModel,
@@ -94,10 +104,12 @@ from spyke.infrastructure.database.models.models import (
 )
 from spyke.infrastructure.database.session import (
     DatabaseSession,
+    checkpoint_database,
     database_url,
     get_engine,
     init_database,
     reset_database,
+    vacuum_database,
 )
 from spyke.infrastructure.storage.service import ArchiveService
 
@@ -152,7 +164,7 @@ _COUNT_TABLES: tuple[tuple[str, type[Any]], ...] = (
     ("external_identifier", ExternalIdentifierModel),
     ("entity_resolution", EntityResolutionModel),
     ("precomputed_analytics", PrecomputedAnalyticsModel),
-    ("database_facet_state", DatabaseFacetStateModel),
+    ("database_layer_state", DatabaseLayerStateModel),
     ("news_item", NewsItemModel),
     ("player_role_estimate", PlayerRoleEstimateModel),
     ("player_match_role", PlayerMatchRoleModel),
@@ -207,6 +219,30 @@ def db_reset(
     try:
         reset_database(engine)
         console.print(f"[green]✓[/green] Base réinitialisée sur [cyan]{engine.url}[/cyan]")
+    finally:
+        if dispose:
+            engine.dispose()
+
+
+@db_app.command("optimize")
+def db_optimize(
+    ctx: typer.Context,
+    vacuum: Annotated[
+        bool,
+        typer.Option("--vacuum", help="Exécuter VACUUM + ANALYZE en plus du checkpoint WAL."),
+    ] = False,
+) -> None:
+    """Compacter le journal WAL SQLite et optimiser la base de données principale."""
+    _, engine, dispose = _resolve_url_and_engine(ctx)
+    try:
+        t0 = time.perf_counter()
+        if vacuum:
+            vacuum_database(engine)
+            action = "Checkpoint WAL + VACUUM + ANALYZE"
+        else:
+            checkpoint_database(engine)
+            action = "Checkpoint WAL (TRUNCATE)"
+        console.print(f"[green]✓[/green] {action} terminé en {format_duration(time.perf_counter() - t0)}")
     finally:
         if dispose:
             engine.dispose()
@@ -784,6 +820,353 @@ def db_show(
             engine.dispose()
 
 
+_STATS_PHASE_LABELS: dict[str, str] = {
+    "clear_stats": "Stats · purge",
+    "match_level": "Stats · matchs",
+    "aggregates": "Stats · agrégations",
+}
+
+_ROLES_PHASE_LABELS: dict[str, str] = {
+    "load_data": "Rôles · chargement",
+    "signals": "Rôles · signaux",
+    "belief_propagation": "Rôles · propagation",
+    "persist_match_roles": "Rôles · écriture matchs",
+    "aggregate_career": "Rôles · carrières",
+}
+
+_GEOCODE_PHASE_LABELS: dict[str, str] = {
+    "cache_restore": "Géo · cache auxiliaire",
+    "ban_street": "Géo · BAN rues",
+    "ban_street_relaxed": "Géo · BAN rues (souple)",
+    "ban_city": "Géo · BAN communes",
+    "ban_city_relaxed": "Géo · BAN communes (souple)",
+    "nominatim": "Géo · Nominatim",
+    "ban_venues": "Géo · BAN salles",
+    "ban_venues_city": "Géo · BAN communes salles",
+    "nominatim_venues": "Géo · Nominatim salles",
+}
+
+_LOGOS_PHASE_LABELS: dict[str, str] = {
+    "cache_restore": "Logos · cache auxiliaire",
+    "volleybox_match": "Logos · Volleybox",
+    "volleybox_details": "Logos · fiches ambiguës",
+    "probe_and_download": "Logos · sites & images",
+}
+
+
+@dataclass(slots=True)
+class _ArchiveIngestResult:
+    """Telemetry produced by ``_run_archive_ingest`` for both ``db ingest`` and ``db refresh``."""
+
+    parse_durations: dict[str, float] = field(default_factory=lambda: dict[str, float]())
+    parse_volumes: dict[str, int] = field(default_factory=lambda: dict[str, int]())
+    stage_rows: list[tuple[str, int, float]] = field(default_factory=lambda: list[tuple[str, int, float]]())
+    fdme_errors: list[tuple[str, str]] = field(default_factory=lambda: list[tuple[str, str]]())
+    run_id_label: str = "run #0"
+    matches_ingested: int = 0
+    matches_changed: int = 0
+    changed_match_ids: list[int] = field(default_factory=lambda: list[int]())
+    duration_s: float = 0.0
+
+
+def _collect_existing_fdme_keys(
+    engine: Engine,
+    season_codes: list[str] | None,
+    entity_codes: list[str] | None,
+) -> set[tuple[str, str, str]]:
+    """Return ``(season_code, entity_code, match_code)`` tuples already persisted with FDME data."""
+    keys: set[tuple[str, str, str]] = set()
+    with DatabaseSession(engine) as session:
+        has_players_expr = exists(select(MatchPlayerModel.id).where(MatchPlayerModel.match_id == MatchModel.id))
+        stmt = (
+            select(
+                SeasonModel.code,
+                EntityModel.code_ffvb,
+                MatchModel.code,
+                has_players_expr.label("has_players"),
+            )
+            .join(SeasonModel, MatchModel.season_id == SeasonModel.id)
+            .join(EntityModel, MatchModel.organizer_id == EntityModel.id)
+            .where(MatchModel.has_fdme.is_(True))
+        )
+        if season_codes:
+            stmt = stmt.where(SeasonModel.code.in_(season_codes))
+        if entity_codes:
+            stmt = stmt.where(EntityModel.code_ffvb.in_(entity_codes))
+        for scode, ecode, mcode, has_players in session.execute(stmt):
+            eu = str(ecode).strip().upper()
+            if eu == "AALNV" and not has_players:
+                continue
+            keys.add((str(scode), eu, str(mcode).strip()))
+    return keys
+
+
+def _run_archive_ingest(
+    engine: Engine,
+    progress: Progress,
+    *,
+    season_codes: list[str] | None,
+    entity_codes: list[str] | None,
+    effective_workers: int,
+    skip_fdme: bool,
+    force: bool,
+    skip_statistics: bool = False,
+) -> _ArchiveIngestResult:
+    """Load archived FFVB documents and ingest them into the main DB with rich live progress."""
+    from spyke.domain.enums import RawDataCategory
+    from spyke.infrastructure.storage.models import ArchiveStatus
+
+    t0 = time.perf_counter()
+    with ArchiveService() as archive:
+        if season_codes is None:
+            cal_entries, _ = archive.list_entries(
+                category=RawDataCategory.CALENDAR, status=ArchiveStatus.ARCHIVED, limit=None
+            )
+            discovered_seasons = sorted({e.season for e in cal_entries if e.season})
+        else:
+            discovered_seasons = list(season_codes)
+
+        if len(discovered_seasons) <= 1:
+            parse_task = progress.add_task("[cyan]Archive · parsing[/cyan]", total=7 if not skip_fdme else 6, detail="")
+            fdme_task = (
+                progress.add_task(
+                    "[cyan]Archive · FDME PDF[/cyan]",
+                    total=1,
+                    detail=f"[dim]{effective_workers} workers[/dim]",
+                )
+                if not skip_fdme
+                else None
+            )
+
+            def on_phase(name: str, count: int, dur: float) -> None:
+                progress.advance(parse_task)
+                progress.update(parse_task, detail=f"[dim]{name}: {count:,} ({format_duration(dur)})[/dim]")
+
+            def on_fdme(done: int, total: int) -> None:
+                if fdme_task is not None:
+                    progress.update(fdme_task, total=max(1, total), completed=done)
+
+            skip_fdme_keys = (
+                _collect_existing_fdme_keys(engine, season_codes, entity_codes) if not force and not skip_fdme else None
+            )
+            dataset, load_stats = load_dataset_from_archive(
+                archive,
+                seasons=season_codes,
+                entities=entity_codes,
+                include_fdme=not skip_fdme,
+                skip_fdme_keys=skip_fdme_keys or None,
+                workers=effective_workers,
+                on_phase=on_phase,
+                on_fdme_progress=on_fdme,
+            )
+            progress.update(parse_task, description="[green]Archive · parsing[/green]")
+            if fdme_task is not None:
+                progress.update(
+                    fdme_task,
+                    completed=max(1, len(dataset.fdmes)),
+                    total=max(1, len(dataset.fdmes)),
+                    description="[green]Archive · FDME PDF[/green]",
+                    detail=f"[dim]{len(dataset.fdmes):,} feuilles[/dim]",
+                )
+
+            db_stages_total = 9 if skip_statistics else 10
+            ingest_task = progress.add_task("[cyan]Ingestion · base SQL[/cyan]", total=db_stages_total, detail="")
+            stats_tracker = StageProgressTracker(progress, phase_labels=_STATS_PHASE_LABELS)
+
+            def on_stage_start(name: str) -> None:
+                progress.update(ingest_task, detail=f"[cyan]{name}...[/cyan]")
+
+            def on_stage(name: str, count: int, dur: float) -> None:
+                progress.advance(ingest_task)
+                progress.update(ingest_task, detail=f"[dim]{name}: {count:,} ({format_duration(dur)})[/dim]")
+
+            with DatabaseSession(engine) as session:
+                service = SpykeIngestionService(session)
+                report = service.ingest(
+                    dataset,
+                    import_type="archive_ingest",
+                    skip_statistics=skip_statistics,
+                    force_update=force,
+                    on_stage=on_stage,
+                    on_stage_start=on_stage_start,
+                    on_stats_progress=None if skip_statistics else stats_tracker.callback,
+                )
+            stats_tracker.finish_all()
+            progress.update(
+                ingest_task,
+                completed=db_stages_total,
+                total=db_stages_total,
+                description="[green]Ingestion · base SQL[/green]",
+                detail=f"[dim]{report.counts.get('matches', 0):,} matchs[/dim]",
+            )
+
+            checkpoint_database(engine)
+            return _ArchiveIngestResult(
+                parse_durations=dict(load_stats.parse_durations),
+                parse_volumes={
+                    "entities": len(dataset.entities),
+                    "clubs": len(dataset.clubs),
+                    "competitions": len(dataset.competitions),
+                    "adressier": len(dataset.teams),
+                    "calendar": len(dataset.matches),
+                    "pool_fdme": len(dataset.pool_headers),
+                    "fdme": len(dataset.fdmes),
+                },
+                stage_rows=[(st.name, st.count, st.duration_s) for st in report.stages],
+                fdme_errors=list(load_stats.fdme_errors),
+                run_id_label=f"run #{report.import_run_id}",
+                matches_ingested=report.counts.get("matches", 0),
+                matches_changed=len(report.changed_match_ids),
+                changed_match_ids=list(report.changed_match_ids),
+                duration_s=round(time.perf_counter() - t0, 3),
+            )
+
+        # Multi-season archive: stream one season at a time to keep RAM bounded
+        total_steps = len(discovered_seasons) + (0 if skip_statistics else 1)
+        season_task = progress.add_task("[cyan]Ingestion multi-saisons[/cyan]", total=max(1, total_steps), detail="")
+        fdme_task = (
+            progress.add_task(
+                "[cyan]Archive · FDME PDF[/cyan]",
+                total=1,
+                detail=f"[dim]{effective_workers} workers[/dim]",
+            )
+            if not skip_fdme
+            else None
+        )
+        parse_durations: dict[str, float] = {}
+        parse_volumes: dict[str, int] = {
+            "entities": 0,
+            "clubs": 0,
+            "competitions": 0,
+            "adressier": 0,
+            "calendar": 0,
+            "pool_fdme": 0,
+            "fdme": 0,
+        }
+        fdme_errors: list[tuple[str, str]] = []
+        stage_totals: dict[str, tuple[int, float]] = {}
+        last_run_id = 0
+        total_matches = 0
+        all_changed_match_ids: list[int] = []
+        skip_fdme_keys = (
+            _collect_existing_fdme_keys(engine, discovered_seasons, entity_codes)
+            if not force and not skip_fdme
+            else None
+        )
+
+        with DatabaseSession(engine) as session:
+            service = SpykeIngestionService(session)
+            for idx, s_code in enumerate(discovered_seasons):
+                progress.update(
+                    season_task,
+                    detail=f"[cyan]{s_code} ({idx + 1}/{len(discovered_seasons)}) · parsing...[/cyan]",
+                )
+                if fdme_task is not None:
+                    progress.update(
+                        fdme_task,
+                        total=1,
+                        completed=0,
+                        description=f"[cyan]FDME · {s_code}[/cyan]",
+                        detail=f"[dim]{effective_workers} workers[/dim]",
+                    )
+
+                def _on_s_phase(name: str, count: int, dur: float, sc: str = s_code) -> None:
+                    progress.update(
+                        season_task,
+                        detail=f"[dim]{sc} · parse {name}: {count:,} ({format_duration(dur)})[/dim]",
+                    )
+
+                def _on_s_fdme(done: int, total: int) -> None:
+                    if fdme_task is not None:
+                        progress.update(fdme_task, total=max(1, total), completed=done)
+
+                ds_s, l_stats = load_dataset_from_archive(
+                    archive,
+                    seasons=[s_code],
+                    entities=entity_codes,
+                    include_entities=(idx == 0),
+                    include_clubs=(idx == 0),
+                    include_fdme=not skip_fdme,
+                    skip_fdme_keys=skip_fdme_keys or None,
+                    workers=effective_workers,
+                    on_phase=_on_s_phase,
+                    on_fdme_progress=_on_s_fdme,
+                )
+                for p_k, p_d in l_stats.parse_durations.items():
+                    parse_durations[p_k] = parse_durations.get(p_k, 0.0) + p_d
+                parse_volumes["entities"] += len(ds_s.entities)
+                parse_volumes["clubs"] += len(ds_s.clubs)
+                parse_volumes["competitions"] += len(ds_s.competitions)
+                parse_volumes["adressier"] += len(ds_s.teams)
+                parse_volumes["calendar"] += len(ds_s.matches)
+                parse_volumes["pool_fdme"] += len(ds_s.pool_headers)
+                parse_volumes["fdme"] += len(ds_s.fdmes)
+                fdme_errors.extend(l_stats.fdme_errors)
+
+                rep_s = service.ingest(
+                    ds_s,
+                    import_type="archive_ingest",
+                    skip_statistics=True,
+                    force_update=force,
+                    on_stage_start=lambda name, sc=s_code: progress.update(
+                        season_task, detail=f"[cyan]{sc} · {name}...[/cyan]"
+                    ),
+                )
+                last_run_id = rep_s.import_run_id
+                total_matches += rep_s.counts.get("matches", 0)
+                all_changed_match_ids.extend(rep_s.changed_match_ids)
+                for st in rep_s.stages:
+                    prev_c, prev_d = stage_totals.get(st.name, (0, 0.0))
+                    stage_totals[st.name] = (prev_c + st.count, prev_d + st.duration_s)
+                progress.advance(season_task)
+                del ds_s
+
+            if fdme_task is not None:
+                progress.update(
+                    fdme_task,
+                    total=max(1, parse_volumes["fdme"]),
+                    completed=max(1, parse_volumes["fdme"]),
+                    description="[green]Archive · FDME PDF[/green]",
+                    detail=f"[dim]{parse_volumes['fdme']:,} feuilles[/dim]",
+                )
+
+            dedup_changed = list(dict.fromkeys(all_changed_match_ids))
+            if not skip_statistics:
+                progress.update(season_task, detail="[cyan]statistiques globales...[/cyan]")
+                stats_tracker = StageProgressTracker(progress, phase_labels=_STATS_PHASE_LABELS)
+                has_existing_stats = session.scalar(select(MatchStatisticsModel.id).limit(1)) is not None
+                eng = StatisticsEngine(session)
+                if force or not has_existing_stats:
+                    stats_rep = eng.recompute_all(on_progress=stats_tracker.callback)
+                elif dedup_changed:
+                    stats_rep = eng.recompute_incremental(dedup_changed, on_progress=stats_tracker.callback)
+                else:
+                    stats_rep = None
+                stats_tracker.finish_all()
+                session.commit()
+                if stats_rep is not None:
+                    stage_totals["statistics"] = (stats_rep.total_rows_written, stats_rep.duration_s)
+                progress.advance(season_task)
+
+        checkpoint_database(engine)
+        progress.update(
+            season_task,
+            description="[green]Ingestion multi-saisons[/green]",
+            detail=f"[dim]{total_matches:,} matchs ({len(dedup_changed):,} modifiés)[/dim]",
+        )
+        return _ArchiveIngestResult(
+            parse_durations=parse_durations,
+            parse_volumes=parse_volumes,
+            stage_rows=[(k, v[0], v[1]) for k, v in stage_totals.items()],
+            fdme_errors=fdme_errors,
+            run_id_label=f"run #{last_run_id}",
+            matches_ingested=total_matches,
+            matches_changed=len(dedup_changed),
+            changed_match_ids=dedup_changed,
+            duration_s=round(time.perf_counter() - t0, 3),
+        )
+
+
 @db_app.command("ingest")
 def db_ingest(
     ctx: typer.Context,
@@ -807,7 +1190,7 @@ def db_ingest(
     ] = False,
     refresh: Annotated[
         bool,
-        typer.Option("--refresh", help="Précalculer vues UI, actualités et rôles après l'ingestion."),
+        typer.Option("--refresh", help="Recalculer rôles, actualités et précalcul UI après l'ingestion."),
     ] = False,
 ) -> None:
     """Nettoyer et ingérer à haute vitesse toutes les données de l'archive dans la base principale."""
@@ -823,229 +1206,42 @@ def db_ingest(
         entity_codes = [e.strip().upper() for e in entities] if entities else None
         effective_workers = workers or min(os.cpu_count() or 1, 8)
 
-        with (
-            ArchiveService() as archive,
-            make_facet_progress(console) as progress,
-        ):
-            from spyke.domain.enums import RawDataCategory
-            from spyke.infrastructure.storage.models import ArchiveStatus
+        with make_progress(console) as progress:
+            res = _run_archive_ingest(
+                engine,
+                progress,
+                season_codes=season_codes,
+                entity_codes=entity_codes,
+                effective_workers=effective_workers,
+                skip_fdme=skip_fdme,
+                force=force,
+                skip_statistics=False,
+            )
+            stage_rows = list(res.stage_rows)
 
-            if season_codes is None:
-                cal_entries, _ = archive.list_entries(
-                    category=RawDataCategory.CALENDAR, status=ArchiveStatus.ARCHIVED, limit=None
-                )
-                discovered_seasons = sorted({e.season for e in cal_entries if e.season})
-            else:
-                discovered_seasons = season_codes
-
-            if len(discovered_seasons) <= 1:
-                parse_task = progress.add_task(
-                    "[cyan]Lecture & parsing archive[/cyan]", total=7 if not skip_fdme else 6, detail=""
-                )
-                fdme_task = (
-                    progress.add_task(
-                        "[cyan]Parsing parallèle FDME[/cyan]",
-                        total=1,
-                        detail=f"[dim]{effective_workers} workers[/dim]",
-                    )
-                    if not skip_fdme
-                    else None
-                )
-
-                def on_phase(name: str, count: int, dur: float) -> None:
-                    progress.advance(parse_task)
-                    progress.update(parse_task, detail=f"[dim]{name}: {count:,} ({dur:.2f}s)[/dim]")
-
-                def on_fdme(done: int, total: int) -> None:
-                    if fdme_task is not None:
-                        progress.update(fdme_task, total=max(1, total), completed=done)
-
-                dataset, load_stats = load_dataset_from_archive(
-                    archive,
-                    seasons=season_codes,
-                    entities=entity_codes,
-                    include_fdme=not skip_fdme,
-                    workers=effective_workers,
-                    on_phase=on_phase,
-                    on_fdme_progress=on_fdme,
-                )
-                progress.update(parse_task, description="[green]✓ Archive chargée[/green]")
-                if fdme_task is not None:
-                    progress.update(fdme_task, description=f"[green]✓ FDME parsées ({len(dataset.fdmes):,})[/green]")
-
-                ingest_task = progress.add_task("[cyan]Ingestion base de données[/cyan]", total=10, detail="")
-
-                def on_stage_start(name: str) -> None:
-                    progress.update(ingest_task, detail=f"[cyan]{name}...[/cyan]")
-
-                def on_stage(name: str, count: int, dur: float) -> None:
-                    progress.advance(ingest_task)
-                    progress.update(ingest_task, detail=f"[dim]{name}: {count:,} ({dur:.2f}s)[/dim]")
+            if refresh:
+                from spyke.application.database.precompute import PrecomputeService
+                from spyke.application.news.service import NewsGenerationService
+                from spyke.application.roles.estimator import PlayerRoleEstimator
 
                 with DatabaseSession(engine) as session:
-                    service = SpykeIngestionService(session)
-                    report = service.ingest(
-                        dataset,
-                        import_type="archive_ingest",
-                        force_update=force,
-                        on_stage=on_stage,
-                        on_stage_start=on_stage_start,
-                    )
-                    if refresh:
-                        from spyke.application.database.precompute import PrecomputeService
-                        from spyke.application.news.service import NewsGenerationService
-                        from spyke.application.roles.estimator import PlayerRoleEstimator
-
-                        pre_tracker = FacetProgressTracker(progress, phase_labels={"precompute": "Précalcul UI"})
-                        pre_rep = PrecomputeService(session).precompute_all(on_progress=pre_tracker.callback)
-                        pre_tracker.finish_all()
-
-                        news_tracker = FacetProgressTracker(progress, phase_labels={"news": "Actualités"})
-                        news_rep = NewsGenerationService(session).compute_recent_news(on_progress=news_tracker.callback)
-                        news_tracker.finish_all()
-
-                        role_tracker = FacetProgressTracker(
-                            progress,
-                            phase_labels={
-                                "load_data": "Rôles · chargement",
-                                "signals": "Rôles · signaux",
-                                "belief_propagation": "Rôles · propagation",
-                                "persist_match_roles": "Rôles · écriture matchs",
-                                "aggregate_career": "Rôles · carrières",
-                            },
-                        )
-                        role_rep = PlayerRoleEstimator(session).estimate_all(on_progress=role_tracker.callback)
-                        role_tracker.finish_all()
-                        report.stages.append(
-                            StageTiming("precompute", pre_rep.duration_s, pre_rep.snapshots_written)
-                        )
-                        report.stages.append(
-                            StageTiming("news", news_rep.duration_s, news_rep.items_selected)
-                        )
-                        report.stages.append(
-                            StageTiming("player_roles", role_rep.duration_s, role_rep.players_estimated)
-                        )
-                progress.update(ingest_task, description="[green]✓ Base de données à jour[/green]")
-
-                parse_durations = load_stats.parse_durations
-                parse_volumes = {
-                    "entities": len(dataset.entities),
-                    "clubs": len(dataset.clubs),
-                    "competitions": len(dataset.competitions),
-                    "adressier": len(dataset.teams),
-                    "calendar": len(dataset.matches),
-                    "pool_fdme": len(dataset.pool_headers),
-                    "fdme": len(dataset.fdmes),
-                }
-                fdme_errors = load_stats.fdme_errors
-                stage_rows = [(st.name, st.count, st.duration_s) for st in report.stages]
-                run_id_label = f"run #{report.import_run_id}"
-            else:
-                # Multi-season archive: stream one season at a time to keep RAM bounded
-                season_task = progress.add_task(
-                    "[cyan]Ingestion multi-saisons[/cyan]", total=len(discovered_seasons) + 1, detail=""
-                )
-                parse_durations: dict[str, float] = {}
-                parse_volumes: dict[str, int] = {
-                    "entities": 0,
-                    "clubs": 0,
-                    "competitions": 0,
-                    "adressier": 0,
-                    "calendar": 0,
-                    "pool_fdme": 0,
-                    "fdme": 0,
-                }
-                fdme_errors: list[tuple[str, str]] = []
-                stage_totals: dict[str, tuple[int, float]] = {}
-                last_run_id = 0
-
-                with DatabaseSession(engine) as session:
-                    service = SpykeIngestionService(session)
-                    for idx, s_code in enumerate(discovered_seasons):
-                        progress.update(season_task, detail=f"[cyan]{s_code} (parsing...)[/cyan]")
-                        ds_s, l_stats = load_dataset_from_archive(
-                            archive,
-                            seasons=[s_code],
-                            entities=entity_codes,
-                            include_entities=(idx == 0),
-                            include_clubs=(idx == 0),
-                            include_fdme=not skip_fdme,
-                            workers=effective_workers,
-                        )
-                        for p_k, p_d in l_stats.parse_durations.items():
-                            parse_durations[p_k] = parse_durations.get(p_k, 0.0) + p_d
-                        parse_volumes["entities"] += len(ds_s.entities)
-                        parse_volumes["clubs"] += len(ds_s.clubs)
-                        parse_volumes["competitions"] += len(ds_s.competitions)
-                        parse_volumes["adressier"] += len(ds_s.teams)
-                        parse_volumes["calendar"] += len(ds_s.matches)
-                        parse_volumes["pool_fdme"] += len(ds_s.pool_headers)
-                        parse_volumes["fdme"] += len(ds_s.fdmes)
-                        fdme_errors.extend(l_stats.fdme_errors)
-
-                        rep_s = service.ingest(
-                            ds_s,
-                            import_type="archive_ingest",
-                            skip_statistics=True,
-                            force_update=force,
-                            on_stage_start=lambda name, sc=s_code: progress.update(
-                                season_task, detail=f"[cyan]{sc} · {name}...[/cyan]"
-                            ),
-                        )
-                        last_run_id = rep_s.import_run_id
-                        for st in rep_s.stages:
-                            prev_c, prev_d = stage_totals.get(st.name, (0, 0.0))
-                            stage_totals[st.name] = (prev_c + st.count, prev_d + st.duration_s)
-                        progress.advance(season_task)
-                        del ds_s
-
-                    progress.update(season_task, detail="[cyan]statistiques globales...[/cyan]")
-                    stats_tracker = FacetProgressTracker(
-                        progress,
-                        phase_labels={
-                            "clear_stats": "Stats · purge",
-                            "match_level": "Stats · matchs",
-                            "aggregates": "Stats · agrégations",
-                        },
-                    )
-                    stats_rep = StatisticsEngine(session).recompute_all(on_progress=stats_tracker.callback)
-                    stats_tracker.finish_all()
+                    role_tracker = StageProgressTracker(progress, phase_labels=_ROLES_PHASE_LABELS)
+                    role_rep = PlayerRoleEstimator(session).estimate_all(on_progress=role_tracker.callback)
+                    role_tracker.finish_all()
                     session.commit()
-                    stage_totals["statistics"] = (stats_rep.total_rows_written, stats_rep.duration_s)
-                    if refresh:
-                        from spyke.application.database.precompute import PrecomputeService
-                        from spyke.application.news.service import NewsGenerationService
-                        from spyke.application.roles.estimator import PlayerRoleEstimator
+                    stage_rows.append(("player_roles", role_rep.players_estimated, role_rep.duration_s))
 
-                        progress.update(season_task, detail="[cyan]précalcul UI, actualités & rôles...[/cyan]")
-                        pre_tracker = FacetProgressTracker(progress, phase_labels={"precompute": "Précalcul UI"})
-                        pre_rep = PrecomputeService(session).precompute_all(on_progress=pre_tracker.callback)
-                        pre_tracker.finish_all()
+                    news_tracker = StageProgressTracker(progress, phase_labels={"news": "Actualités récentes"})
+                    news_rep = NewsGenerationService(session).compute_recent_news(on_progress=news_tracker.callback)
+                    news_tracker.finish_all()
+                    session.commit()
+                    stage_rows.append(("news", news_rep.items_selected, news_rep.duration_s))
 
-                        news_tracker = FacetProgressTracker(progress, phase_labels={"news": "Actualités"})
-                        news_rep = NewsGenerationService(session).compute_recent_news(on_progress=news_tracker.callback)
-                        news_tracker.finish_all()
-
-                        role_tracker = FacetProgressTracker(
-                            progress,
-                            phase_labels={
-                                "load_data": "Rôles · chargement",
-                                "signals": "Rôles · signaux",
-                                "belief_propagation": "Rôles · propagation",
-                                "persist_match_roles": "Rôles · écriture matchs",
-                                "aggregate_career": "Rôles · carrières",
-                            },
-                        )
-                        role_rep = PlayerRoleEstimator(session).estimate_all(on_progress=role_tracker.callback)
-                        role_tracker.finish_all()
-                        session.commit()
-                        stage_totals["precompute"] = (pre_rep.snapshots_written, pre_rep.duration_s)
-                        stage_totals["news"] = (news_rep.items_selected, news_rep.duration_s)
-                        stage_totals["player_roles"] = (role_rep.players_estimated, role_rep.duration_s)
-                    progress.advance(season_task)
-                progress.update(season_task, description="[green]✓ Base de données à jour[/green]", detail="terminé")
-                stage_rows = [(k, v[0], v[1]) for k, v in stage_totals.items()]
-                run_id_label = f"run #{last_run_id}"
+                    pre_tracker = StageProgressTracker(progress, phase_labels={"precompute": "Précalcul UI"})
+                    pre_rep = PrecomputeService(session).precompute_all(on_progress=pre_tracker.callback)
+                    pre_tracker.finish_all()
+                    session.commit()
+                    stage_rows.append(("precompute", pre_rep.snapshots_written, pre_rep.duration_s))
 
         total_elapsed = time.perf_counter() - t_total
 
@@ -1055,26 +1251,26 @@ def db_ingest(
         summary.add_column("Durée", justify="right", style="green")
         summary.add_column("Cadence", justify="right", style="cyan")
 
-        for p_name, p_dur in parse_durations.items():
-            vol = parse_volumes.get(p_name, 0)
+        for p_name, p_dur in res.parse_durations.items():
+            vol = res.parse_volumes.get(p_name, 0)
             rate = f"{vol / p_dur:,.0f}/s" if p_dur > 0 and vol > 0 else "—"
-            summary.add_row(f"parse.{p_name}", f"{vol:,}", f"{p_dur:.2f} s", rate)
+            summary.add_row(f"parse.{p_name}", f"{vol:,}", format_duration(p_dur), rate)
 
         for st_name, st_count, st_dur in stage_rows:
             rate = f"{st_count / st_dur:,.0f}/s" if st_dur > 0 and st_count > 0 else "—"
-            summary.add_row(f"db.{st_name}", f"{st_count:,}", f"{st_dur:.2f} s", rate)
+            summary.add_row(f"db.{st_name}", f"{st_count:,}", format_duration(st_dur), rate)
 
-        summary.add_row("[bold]TOTAL[/bold]", "", f"[bold]{total_elapsed:.2f} s[/bold]", "")
+        summary.add_row("[bold]TOTAL[/bold]", "", f"[bold]{format_duration(total_elapsed)}[/bold]", "")
         console.print(
             Panel(
                 summary,
-                title=f"[bold green]✓ Ingestion terminée ({run_id_label})[/bold green]",
+                title=f"[bold green]✓ Ingestion terminée ({res.run_id_label})[/bold green]",
                 border_style="green",
                 box=box.ROUNDED,
             )
         )
-        if fdme_errors:
-            console.print(f"[yellow]⚠ {len(fdme_errors)} erreur(s) de parsing FDME.[/yellow]")
+        if res.fdme_errors:
+            console.print(f"[yellow]⚠ {len(res.fdme_errors)} erreur(s) de parsing FDME.[/yellow]")
     finally:
         if dispose:
             engine.dispose()
@@ -1148,75 +1344,116 @@ def db_verify(
             engine.dispose()
 
 
-@db_app.command("facets")
-def db_facets(
+@db_app.command("layers")
+def db_layers(
     ctx: typer.Context,
     details: Annotated[
         bool,
-        typer.Option("--details", "-d", help="Afficher les sous-étapes et durées détaillées de chaque facette."),
+        typer.Option("--details", "-d", help="Afficher les sous-étapes et durées détaillées de chaque couche."),
     ] = False,
-    json_output: Annotated[bool, typer.Option("--json", help="Afficher les 6 facettes au format JSON.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Afficher les 6 couches au format JSON.")] = False,
 ) -> None:
-    """Afficher l'état détaillé de la base selon les 6 facettes (données, stats, géo, logos, actus, rôles)."""
-    from spyke.application.database.facets import DatabaseFacetManager
-
+    """Afficher l'état détaillé des 6 couches de la base (données, stats, géo, logos, actus, rôles)."""
     _, engine, dispose = _resolve_url_and_engine(ctx)
     try:
         init_database(engine)
         with DatabaseSession(engine) as session:
-            payload = DatabaseFacetManager(session).get_all_facets()
+            payload = DatabaseLayerManager(session).get_all_layers()
 
         if json_output:
             console.print_json(json.dumps(payload, ensure_ascii=False))
             return
 
-        tbl = Table(title="Gestion multi-facettes de la base de données", box=box.SIMPLE_HEAVY, expand=True)
-        tbl.add_column("Facette", style="cyan")
-        tbl.add_column("Statut")
-        tbl.add_column("Couverture", justify="right")
+        summary = cast(dict[str, Any], payload.get("summary") or {})
+        overall_st = str(summary.get("overall_status") or "UNKNOWN")
+        ready_cnt = int(summary.get("ready_count") or 0)
+        total_cnt = int(summary.get("total_layers") or 0)
+        rec_cmd = str(summary.get("recommended_action") or "—")
+
+        banner = Table.grid(padding=(0, 2))
+        banner.add_column(style="bold cyan", justify="right")
+        banner.add_column()
+        banner.add_column(style="bold cyan", justify="right")
+        banner.add_column()
+        banner.add_row(
+            "État global :",
+            f"{status_badge(overall_st)}  ([bold]{ready_cnt}/{total_cnt}[/bold] couches prêtes)",
+            "Action :",
+            f"[cyan]{escape(rec_cmd)}[/cyan]" if rec_cmd != "À jour" else "[green]✓ À jour[/green]",
+        )
+        border_color = (
+            "green" if overall_st == "READY" else ("yellow" if overall_st in {"PARTIAL", "STALE"} else "cyan")
+        )
+        console.print(
+            Panel(
+                banner,
+                title="[bold cyan]🧱 Couches de la base de données Spyke[/bold cyan]",
+                border_style=border_color,
+                box=box.ROUNDED,
+            )
+        )
+
+        tbl = Table(box=box.SIMPLE_HEAVY, expand=True)
+        tbl.add_column("Couche", style="bold cyan")
+        tbl.add_column("Statut", no_wrap=True)
+        tbl.add_column("Couverture", no_wrap=True)
         tbl.add_column("Indicateur principal")
-        tbl.add_column("Durée", justify="right", style="green")
-        tbl.add_column("Dernier calcul")
+        tbl.add_column("Durée", justify="right", style="green", no_wrap=True)
+        tbl.add_column("Dernier calcul", no_wrap=True)
         tbl.add_column("Action recommandée", style="dim")
 
-        for f in payload["facets"]:
-            st = f["status"]
-            st_style = "green" if st == "READY" else ("yellow" if st in {"PARTIAL", "STALE", "PENDING"} else "red")
+        layers_list = cast(list[dict[str, Any]], payload.get("layers") or [])
+        for layer in layers_list:
+            st = str(layer["status"])
+            rec = str(layer.get("recommended_action") or "—")
+            rec_styled = "[green]✓ À jour[/green]" if rec == "À jour" else escape(rec)
             tbl.add_row(
-                escape(str(f["label"])),
-                f"[{st_style}]{escape(st)}[/{st_style}]",
-                f"{f['coverage_pct']:.1f}%" if f.get("coverage_pct") is not None else "-",
-                escape(str(f.get("primary_metric") or "-")),
-                format_duration(f.get("duration_s")),
-                escape(str(f.get("last_run_at") or "-")[:19].replace("T", " ")),
-                escape(str(f.get("recommended_action") or "-")),
+                escape(str(layer["label"])),
+                status_badge(st),
+                render_coverage_bar(layer.get("coverage_pct")),
+                escape(str(layer.get("primary_metric") or "—")),
+                format_duration(layer.get("duration_s")),
+                escape(str(layer.get("last_run_at") or "—")[:19].replace("T", " ")),
+                rec_styled,
             )
         console.print(tbl)
 
+        stale_notes = [
+            (str(layer["label"]), str(layer["stale_reason"])) for layer in layers_list if layer.get("stale_reason")
+        ]
+        if stale_notes:
+            for lbl, reason in stale_notes:
+                console.print(f"[yellow]↻ {escape(lbl)}[/yellow] : [dim]{escape(reason)}[/dim]")
+
         if details:
-            det_tbl = Table(title="Détail des temps par sous-étape", box=box.SIMPLE, expand=True)
-            det_tbl.add_column("Facette", style="cyan")
+            det_tbl = Table(title="Détail des temps par sous-étape", box=box.SIMPLE_HEAVY, expand=True)
+            det_tbl.add_column("Couche", style="bold cyan")
             det_tbl.add_column("Sous-étape / Clé")
             det_tbl.add_column("Durée", justify="right", style="green")
             has_rows = False
-            facets_list = cast(list[dict[str, Any]], payload.get("facets") or [])
-            for f in facets_list:
-                state = cast(dict[str, Any], f.get("state") or {})
-                st_det = cast(dict[str, Any], state.get("details") or {})
-                timings_s = cast(dict[str, Any], st_det.get("stage_timings") or {})
-                timings_ms = cast(dict[str, Any], st_det.get("timings_ms") or {})
-                for k, v in sorted(timings_s.items(), key=lambda x: -float(x[1])):
-                    has_rows = True
-                    det_tbl.add_row(escape(str(f["key"])), escape(str(k)), format_duration(float(v)))
-                for k, v in sorted(timings_ms.items(), key=lambda x: -float(x[1])):
-                    has_rows = True
-                    det_tbl.add_row(escape(str(f["key"])), escape(str(k)), format_duration(float(v) / 1000.0))
-                snapshots = cast(list[dict[str, Any]], f.get("snapshots") or [])
-                for sn in snapshots:
+            for layer in layers_list:
+                seen_keys: set[str] = set()
+                for state_field in ("stats_state", "state"):
+                    state = cast(dict[str, Any], layer.get(state_field) or {})
+                    st_det = cast(dict[str, Any], state.get("details") or {})
+                    timings_s = cast(dict[str, Any], st_det.get("stage_timings") or {})
+                    for k, v in sorted(timings_s.items(), key=lambda x: -float(x[1])):
+                        if k == "aggregates_total" or k in seen_keys:
+                            continue
+                        seen_keys.add(k)
+                        has_rows = True
+                        det_tbl.add_row(escape(str(layer["key"])), escape(str(k)), format_duration(float(v)))
+
+                snapshots = cast(list[dict[str, Any]], layer.get("snapshots") or [])
+                for sn in sorted(snapshots, key=lambda s: -float(s.get("duration_ms") or 0.0)):
+                    sn_key = str(sn["cache_key"])
+                    if sn_key in seen_keys:
+                        continue
+                    seen_keys.add(sn_key)
                     has_rows = True
                     det_tbl.add_row(
                         "global_stats",
-                        escape(str(sn["cache_key"])),
+                        escape(sn_key),
                         format_duration(float(sn["duration_ms"]) / 1000.0),
                     )
             if has_rows:
@@ -1239,7 +1476,7 @@ def db_precompute(
         init_database(engine)
         with (
             DatabaseSession(engine) as session,
-            track_facet_progress(
+            track_progress(
                 console,
                 phase_labels={"precompute": "Précalcul snapshots UI"},
                 disable=json_output,
@@ -1315,7 +1552,7 @@ def db_news(
         init_database(engine)
         with (
             DatabaseSession(engine) as session,
-            track_facet_progress(
+            track_progress(
                 console,
                 phase_labels={"news": "Détection actualités"},
                 disable=json_output,
@@ -1385,7 +1622,6 @@ def db_roles(
     json_output: Annotated[bool, typer.Option("--json", help="Afficher au format JSON.")] = False,
 ) -> None:
     """Estimer les rôles des joueurs par propagation de croyances multi-matchs et double changements."""
-    from spyke.application.database.facets import DatabaseFacetManager
     from spyke.application.roles.estimator import PlayerRoleEstimator
 
     _, engine, dispose = _resolve_url_and_engine(ctx)
@@ -1393,17 +1629,17 @@ def db_roles(
         init_database(engine)
         with DatabaseSession(engine) as session:
             if stats_only:
-                facets = DatabaseFacetManager(session).get_all_facets()
-                role_facet = facets["by_key"]["player_roles"]
+                layers = DatabaseLayerManager(session).get_all_layers()
+                role_layer = layers["by_key"]["player_roles"]
                 if json_output:
-                    console.print_json(json.dumps(role_facet, ensure_ascii=False))
+                    console.print_json(json.dumps(role_layer, ensure_ascii=False))
                     return
-                console.print(f"Rôles : [cyan]{role_facet['primary_metric']}[/cyan]")
-                for r_name, cnt in sorted(role_facet["metrics"]["by_role"].items()):
+                console.print(f"Rôles : [cyan]{role_layer['primary_metric']}[/cyan]")
+                for r_name, cnt in sorted(role_layer["metrics"]["by_role"].items()):
                     console.print(f"  • {r_name}: {cnt:,}")
                 return
 
-            with track_facet_progress(
+            with track_progress(
                 console,
                 phase_labels={
                     "load_data": "Chargement matchs & sets",
@@ -1468,104 +1704,421 @@ def db_roles(
             engine.dispose()
 
 
+def _resolve_refresh_steps(
+    *,
+    only: list[str] | None,
+    offline: bool,
+    skip_ingest: bool,
+    skip_geocode: bool,
+    skip_logos: bool,
+    skip_stats: bool,
+    skip_roles: bool,
+    skip_news: bool,
+    skip_precompute: bool,
+) -> list[str]:
+    """Resolve and validate the ordered list of pipeline steps for ``spyke db refresh``."""
+    valid = set(REFRESH_PIPELINE_STEPS)
+    if only:
+        requested: set[str] = set()
+        for raw in only:
+            for tok in raw.split(","):
+                cleaned = tok.strip().lower()
+                if cleaned:
+                    if cleaned not in valid:
+                        raise ValueError(
+                            f"Étape inconnue {cleaned!r}. Étapes valides : {', '.join(REFRESH_PIPELINE_STEPS)}."
+                        )
+                    requested.add(cleaned)
+        steps = [s for s in REFRESH_PIPELINE_STEPS if s in requested]
+    else:
+        steps = list(REFRESH_PIPELINE_STEPS)
+
+    skips = {
+        "ingest": skip_ingest,
+        "geocode": skip_geocode or offline,
+        "logos": skip_logos or offline,
+        "stats": skip_stats,
+        "roles": skip_roles,
+        "news": skip_news,
+        "precompute": skip_precompute,
+    }
+    return [s for s in steps if not skips.get(s, False)]
+
+
+_STEP_DISPLAY_NAMES: dict[str, str] = {
+    "ingest": "Ingestion archive",
+    "geocode": "Géocodage adresses & salles",
+    "logos": "Logos des clubs",
+    "stats": "Statistiques globales",
+    "roles": "Rôles des joueurs",
+    "news": "Actualités récentes",
+    "precompute": "Précalcul snapshots UI",
+}
+
+
 @db_app.command("refresh")
 def db_refresh(
     ctx: typer.Context,
+    seasons: SeasonParam = [],  # noqa: B006
+    entities: EntityParam = [],  # noqa: B006
+    workers: Annotated[
+        int | None,
+        typer.Option("--workers", "-w", min=1, help="Nombre de processus pour parser les FDME."),
+    ] = None,
+    skip_fdme: Annotated[
+        bool,
+        typer.Option("--skip-fdme", help="Ignorer le parsing des PDF FDME lors de l'ingestion."),
+    ] = False,
+    only: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--only",
+            "-o",
+            help="N'exécuter que ces couches (ex: --only stats,precompute). Ordre respecté automatiquement.",
+        ),
+    ] = None,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Mode hors-ligne : équivaut à --skip-geocode --skip-logos."),
+    ] = False,
+    skip_ingest: Annotated[bool, typer.Option("--skip-ingest", help="Ne pas lancer l'ingestion archive.")] = False,
+    skip_geocode: Annotated[bool, typer.Option("--skip-geocode", help="Ne pas lancer le géocodage.")] = False,
+    skip_logos: Annotated[bool, typer.Option("--skip-logos", help="Ne pas synchroniser les logos.")] = False,
     skip_stats: Annotated[bool, typer.Option("--skip-stats", help="Ne pas recalculer les statistiques.")] = False,
-    skip_precompute: Annotated[bool, typer.Option("--skip-precompute", help="Ne pas précalculer les vues UI.")] = False,
-    skip_news: Annotated[bool, typer.Option("--skip-news", help="Ne pas régénérer les actualités.")] = False,
     skip_roles: Annotated[bool, typer.Option("--skip-roles", help="Ne pas recalculer les rôles joueurs.")] = False,
+    skip_news: Annotated[bool, typer.Option("--skip-news", help="Ne pas régénérer les actualités.")] = False,
+    skip_precompute: Annotated[bool, typer.Option("--skip-precompute", help="Ne pas précalculer les vues UI.")] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", "-f", help="Forcer le recalcul même pour les couches déjà à jour."),
+    ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Afficher le bilan au format JSON.")] = False,
 ) -> None:
-    """Actualiser toute la couche analytique (statistiques, précalcul UI, actualités, rôles)."""
+    """Actualiser l'ensemble des couches de la base dans l'ordre optimal des dépendances."""
     from spyke.application.database.precompute import PrecomputeService
+    from spyke.application.geocoding import GeocodingService
+    from spyke.application.logos import ClubLogoService
     from spyke.application.news.service import NewsGenerationService
     from spyke.application.roles.estimator import PlayerRoleEstimator
+
+    try:
+        active_steps = _resolve_refresh_steps(
+            only=only,
+            offline=offline,
+            skip_ingest=skip_ingest,
+            skip_geocode=skip_geocode,
+            skip_logos=skip_logos,
+            skip_stats=skip_stats,
+            skip_roles=skip_roles,
+            skip_news=skip_news,
+            skip_precompute=skip_precompute,
+        )
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=2) from exc
+
+    if not active_steps:
+        console.print("[yellow]Aucune couche sélectionnée pour l'actualisation.[/yellow]")
+        return
 
     _, engine, dispose = _resolve_url_and_engine(ctx)
     summary: dict[str, Any] = {}
     t_total = time.perf_counter()
-    active_steps = sum(1 for flag in (skip_stats, skip_precompute, skip_news, skip_roles) if not flag)
+    season_codes = [s.code for s in resolve_seasons(seasons)] if seasons else None
+    entity_codes = [e.strip().upper() for e in entities] if entities else None
+    effective_workers = workers or min(os.cpu_count() or 1, 8)
+
+    if not json_output:
+        cfg = Table.grid(padding=(0, 2))
+        cfg.add_column(style="bold cyan", justify="right")
+        cfg.add_column()
+        cfg.add_column(style="bold cyan", justify="right")
+        cfg.add_column()
+        steps_arrow = " → ".join(active_steps)
+        mode_txt = "[yellow]forcé (--force)[/yellow]" if force else "[green]intelligent (incrémental)[/green]"
+        cfg.add_row("Pipeline :", f"[cyan]{escape(steps_arrow)}[/cyan]", "Mode :", mode_txt)
+        if "ingest" in active_steps:
+            cfg.add_row(
+                "Saisons :",
+                ", ".join(season_codes) if season_codes else "toutes (archive)",
+                "Workers FDME :",
+                "désactivé" if skip_fdme else str(effective_workers),
+            )
+        console.print(
+            Panel(
+                cfg,
+                title="[bold cyan]⚡ Spyke[/bold cyan] · [bold white]Actualisation complète de la base[/bold white]",
+                border_style="cyan",
+                box=box.ROUNDED,
+            )
+        )
+
     try:
         init_database(engine)
-        with (
-            DatabaseSession(engine) as session,
-            make_facet_progress(console, disable=json_output) as progress,
-        ):
+        upstream_mutated: set[str] = set()
+        changed_match_ids: list[int] = []
+
+        with make_progress(console, disable=json_output) as progress:
             master_task = progress.add_task(
-                "[bold cyan]Actualisation facettes[/bold cyan]",
-                total=max(1, active_steps),
+                "[bold cyan]Actualisation globale[/bold cyan]",
+                total=len(active_steps),
                 detail="",
             )
 
-            if not skip_stats:
-                progress.update(master_task, detail="[cyan]statistiques globales...[/cyan]")
-                st_tracker = FacetProgressTracker(
-                    progress,
-                    phase_labels={
-                        "clear_stats": "Stats · purge",
-                        "match_level": "Stats · matchs",
-                        "aggregates": "Stats · agrégations",
-                    },
-                )
-                s_rep = StatisticsEngine(session).recompute_all(on_progress=st_tracker.callback)
-                st_tracker.finish_all()
-                summary["statistics"] = {
-                    "rows_written": s_rep.total_rows_written,
-                    "duration_s": round(s_rep.duration_s, 3),
-                    "stage_timings": s_rep.stage_timings,
-                }
-                progress.advance(master_task)
+            # Inspect initial layer freshness once (zero extra cost)
+            with DatabaseSession(engine) as check_session:
+                initial_layers = DatabaseLayerManager(check_session).get_all_layers()["by_key"]
 
-            if not skip_precompute:
-                progress.update(master_task, detail="[cyan]précalcul UI...[/cyan]")
-                pre_tracker = FacetProgressTracker(progress, phase_labels={"precompute": "Précalcul UI"})
-                p_rep = PrecomputeService(session).precompute_all(on_progress=pre_tracker.callback)
-                pre_tracker.finish_all()
-                summary["precompute"] = {
-                    "snapshots_written": p_rep.snapshots_written,
-                    "duration_s": p_rep.duration_s,
-                    "timings_ms": p_rep.timings_ms,
-                }
-                progress.advance(master_task)
+            for step in active_steps:
+                step_label = _STEP_DISPLAY_NAMES[step]
+                progress.update(master_task, detail=f"[cyan]{step_label}...[/cyan]")
 
-            if not skip_news:
-                progress.update(master_task, detail="[cyan]actualités...[/cyan]")
-                n_tracker = FacetProgressTracker(progress, phase_labels={"news": "Actualités récentes"})
-                n_rep = NewsGenerationService(session).compute_recent_news(on_progress=n_tracker.callback)
-                n_tracker.finish_all()
-                summary["news"] = {
-                    "items_selected": n_rep.items_selected,
-                    "duration_s": round(n_rep.duration_s, 3),
-                    "stage_timings": n_rep.stage_timings,
-                }
-                progress.advance(master_task)
+                if step == "ingest":
+                    # Avoid double statistics computation when the dedicated `stats` step follows
+                    defer_stats = "stats" in active_steps
+                    ing_res = _run_archive_ingest(
+                        engine,
+                        progress,
+                        season_codes=season_codes,
+                        entity_codes=entity_codes,
+                        effective_workers=effective_workers,
+                        skip_fdme=skip_fdme,
+                        force=force,
+                        skip_statistics=defer_stats,
+                    )
+                    changed_match_ids = list(ing_res.changed_match_ids)
+                    summary["ingest"] = {
+                        "status": "DONE" if (changed_match_ids or force) else "SKIPPED",
+                        "reason": "aucun match modifié" if not (changed_match_ids or force) else None,
+                        "matches_ingested": ing_res.matches_ingested,
+                        "matches_changed": ing_res.matches_changed,
+                        "fdme_errors": len(ing_res.fdme_errors),
+                        "duration_s": ing_res.duration_s,
+                        "stage_timings": {name: round(dur, 3) for name, _cnt, dur in ing_res.stage_rows},
+                    }
+                    if changed_match_ids or force:
+                        upstream_mutated.add("ingest")
+                    # Refresh layer snapshot after ingestion
+                    with DatabaseSession(engine) as check_session:
+                        initial_layers = DatabaseLayerManager(check_session).get_all_layers()["by_key"]
+                    progress.advance(master_task)
+                    continue
 
-            if not skip_roles:
-                progress.update(master_task, detail="[cyan]estimation des rôles...[/cyan]")
-                r_tracker = FacetProgressTracker(
-                    progress,
-                    phase_labels={
-                        "load_data": "Rôles · chargement",
-                        "signals": "Rôles · signaux",
-                        "belief_propagation": "Rôles · propagation",
-                        "persist_match_roles": "Rôles · écriture matchs",
-                        "aggregate_career": "Rôles · carrières",
-                    },
-                )
-                r_rep = PlayerRoleEstimator(session).estimate_all(on_progress=r_tracker.callback)
-                r_tracker.finish_all()
-                summary["player_roles"] = {
-                    "players_estimated": r_rep.players_estimated,
-                    "double_subs_detected": r_rep.double_subs_detected,
-                    "serve_receive_shifts_detected": r_rep.serve_receive_shifts_detected,
-                    "duration_s": r_rep.duration_s,
-                    "stage_timings": r_rep.stage_timings,
-                }
-                progress.advance(master_task)
+                if step == "geocode":
+                    geo_info = initial_layers.get("geocoding", {})
+                    pending = int(geo_info.get("metrics", {}).get("addresses_pending") or 0)
+                    if not force and pending == 0 and geo_info.get("status") in {"READY", "EMPTY"}:
+                        summary["geocode"] = {
+                            "status": "SKIPPED",
+                            "reason": "aucune adresse en attente",
+                            "addresses_geocoded": 0,
+                            "duration_s": 0.0,
+                        }
+                        progress.advance(master_task)
+                        continue
+                    with DatabaseSession(engine) as session:
+                        g_tracker = StageProgressTracker(progress, phase_labels=_GEOCODE_PHASE_LABELS)
+                        g_rep = GeocodingService(session).geocode(
+                            target="all",
+                            force=force,
+                            on_progress=g_tracker.callback,
+                        )
+                        g_tracker.finish_all()
+                        session.commit()
+                    summary["geocode"] = {
+                        "status": "DONE",
+                        "addresses_geocoded": g_rep.addresses_geocoded,
+                        "venues_geocoded": g_rep.venues_geocoded_directly + g_rep.venues_synced_from_address,
+                        "duration_s": round(g_rep.duration_s, 3),
+                    }
+                    if g_rep.addresses_geocoded > 0 or g_rep.venues_geocoded_directly > 0:
+                        upstream_mutated.add("geocode")
+                    progress.advance(master_task)
+                    continue
 
-            progress.update(master_task, description="[bold green]✓ Facettes actualisées[/bold green]", detail="commit")
-            session.commit()
+                if step == "logos":
+                    logo_info = initial_layers.get("logos", {})
+                    pending = int(logo_info.get("metrics", {}).get("clubs_pending") or 0)
+                    if not force and pending == 0 and logo_info.get("status") in {"READY", "EMPTY"}:
+                        summary["logos"] = {
+                            "status": "SKIPPED",
+                            "reason": "tous les clubs évalués",
+                            "processed": 0,
+                            "duration_s": 0.0,
+                        }
+                        progress.advance(master_task)
+                        continue
+                    with DatabaseSession(engine) as session:
+                        l_tracker = StageProgressTracker(progress, phase_labels=_LOGOS_PHASE_LABELS)
+                        l_rep = ClubLogoService(session).sync(
+                            source="all",
+                            only_missing=not force,
+                            force_verified=force,
+                            on_progress=l_tracker.callback,
+                        )
+                        l_tracker.finish_all()
+                        session.commit()
+                    summary["logos"] = {
+                        "status": "DONE",
+                        "processed": l_rep.processed,
+                        "auto_matched": l_rep.auto_matched,
+                        "restored_from_cache": l_rep.restored_from_cache,
+                        "duration_s": round(l_rep.duration_s, 3),
+                    }
+                    if l_rep.processed > 0 or l_rep.restored_from_cache > 0:
+                        upstream_mutated.add("logos")
+                    progress.advance(master_task)
+                    continue
+
+                if step == "stats":
+                    gs_info = initial_layers.get("global_stats", {})
+                    gs_metrics = gs_info.get("metrics", {})
+                    existing_stats_rows = int(gs_metrics.get("match_statistics_rows") or 0)
+                    playable_matches_cnt = int(gs_metrics.get("playable_matches") or 0)
+                    stats_covered = existing_stats_rows >= playable_matches_cnt
+                    stats_fresh = (
+                        stats_covered and not bool(gs_metrics.get("stats_stale")) and gs_info.get("status") != "EMPTY"
+                    )
+                    if not force and stats_fresh and "ingest" not in upstream_mutated:
+                        summary["statistics"] = {
+                            "status": "SKIPPED",
+                            "reason": "statistiques déjà à jour",
+                            "rows_written": 0,
+                            "duration_s": 0.0,
+                        }
+                        progress.advance(master_task)
+                        continue
+                    with DatabaseSession(engine) as session:
+                        st_tracker = StageProgressTracker(progress, phase_labels=_STATS_PHASE_LABELS)
+                        eng = StatisticsEngine(session)
+                        use_incremental = (
+                            not force
+                            and bool(changed_match_ids)
+                            and existing_stats_rows > 0
+                            and (playable_matches_cnt - existing_stats_rows) <= len(changed_match_ids)
+                        )
+                        if use_incremental:
+                            s_rep = eng.recompute_incremental(changed_match_ids, on_progress=st_tracker.callback)
+                        else:
+                            s_rep = eng.recompute_all(on_progress=st_tracker.callback)
+                        st_tracker.finish_all()
+                        session.commit()
+                    checkpoint_database(engine)
+                    summary["statistics"] = {
+                        "status": "DONE",
+                        "mode": s_rep.mode,
+                        "rows_written": s_rep.total_rows_written,
+                        "matches_analyzed": s_rep.matches_analyzed,
+                        "duration_s": round(s_rep.duration_s, 3),
+                        "stage_timings": s_rep.stage_timings,
+                    }
+                    upstream_mutated.add("stats")
+                    progress.advance(master_task)
+                    continue
+
+                if step == "roles":
+                    role_info = initial_layers.get("player_roles", {})
+                    if not force and role_info.get("status") == "READY" and "ingest" not in upstream_mutated:
+                        summary["player_roles"] = {
+                            "status": "SKIPPED",
+                            "reason": "rôles déjà à jour",
+                            "players_estimated": 0,
+                            "duration_s": 0.0,
+                        }
+                        progress.advance(master_task)
+                        continue
+                    with DatabaseSession(engine) as session:
+                        r_tracker = StageProgressTracker(progress, phase_labels=_ROLES_PHASE_LABELS)
+                        est = PlayerRoleEstimator(session)
+                        use_inc_roles = (
+                            not force
+                            and bool(changed_match_ids)
+                            and role_info.get("status") not in {"EMPTY", "PENDING"}
+                        )
+                        if use_inc_roles:
+                            r_rep = est.estimate_incremental(changed_match_ids, on_progress=r_tracker.callback)
+                        else:
+                            r_rep = est.estimate_all(on_progress=r_tracker.callback)
+                        r_tracker.finish_all()
+                        session.commit()
+                    checkpoint_database(engine)
+                    summary["player_roles"] = {
+                        "status": "DONE",
+                        "mode": r_rep.mode,
+                        "players_estimated": r_rep.players_estimated,
+                        "double_subs_detected": r_rep.double_subs_detected,
+                        "serve_receive_shifts_detected": r_rep.serve_receive_shifts_detected,
+                        "duration_s": round(r_rep.duration_s, 3),
+                        "stage_timings": r_rep.stage_timings,
+                    }
+                    upstream_mutated.add("roles")
+                    progress.advance(master_task)
+                    continue
+
+                if step == "news":
+                    news_info = initial_layers.get("news", {})
+                    if (
+                        not force
+                        and news_info.get("status") == "READY"
+                        and not ({"ingest", "stats"} & upstream_mutated)
+                    ):
+                        summary["news"] = {
+                            "status": "SKIPPED",
+                            "reason": "actualités déjà à jour",
+                            "items_selected": 0,
+                            "duration_s": 0.0,
+                        }
+                        progress.advance(master_task)
+                        continue
+                    with DatabaseSession(engine) as session:
+                        n_tracker = StageProgressTracker(progress, phase_labels={"news": "Actualités récentes"})
+                        n_rep = NewsGenerationService(session).compute_recent_news(on_progress=n_tracker.callback)
+                        n_tracker.finish_all()
+                        session.commit()
+                    summary["news"] = {
+                        "status": "DONE",
+                        "items_selected": n_rep.items_selected,
+                        "duration_s": round(n_rep.duration_s, 3),
+                        "stage_timings": n_rep.stage_timings,
+                    }
+                    upstream_mutated.add("news")
+                    progress.advance(master_task)
+                    continue
+
+                if step == "precompute":
+                    gs_info = initial_layers.get("global_stats", {})
+                    gs_metrics = gs_info.get("metrics", {})
+                    snaps_ok = int(gs_metrics.get("precomputed_snapshots_valid") or 0) >= int(
+                        gs_metrics.get("precomputed_snapshots_expected") or 1
+                    )
+                    pre_fresh = snaps_ok and not bool(gs_metrics.get("precompute_stale"))
+                    if not force and pre_fresh and not upstream_mutated:
+                        summary["precompute"] = {
+                            "status": "SKIPPED",
+                            "reason": "snapshots UI déjà à jour",
+                            "snapshots_written": 0,
+                            "duration_s": 0.0,
+                        }
+                        progress.advance(master_task)
+                        continue
+                    with DatabaseSession(engine) as session:
+                        pre_tracker = StageProgressTracker(progress, phase_labels={"precompute": "Précalcul UI"})
+                        p_rep = PrecomputeService(session).precompute_all(on_progress=pre_tracker.callback)
+                        pre_tracker.finish_all()
+                        session.commit()
+                    summary["precompute"] = {
+                        "status": "DONE",
+                        "snapshots_written": p_rep.snapshots_written,
+                        "duration_s": round(p_rep.duration_s, 3),
+                        "timings_ms": p_rep.timings_ms,
+                    }
+                    progress.advance(master_task)
+
+            progress.update(
+                master_task,
+                description="[bold green]Actualisation globale[/bold green]",
+                detail="[green]terminé[/green]",
+            )
 
         total_dur = round(time.perf_counter() - t_total, 3)
 
@@ -1573,42 +2126,63 @@ def db_refresh(
             console.print_json(json.dumps(summary, ensure_ascii=False))
             return
 
-        tbl = Table(
-            title=f"Actualisation analytique complète ({format_duration(total_dur)})",
-            box=box.SIMPLE_HEAVY,
-            expand=True,
-        )
-        tbl.add_column("Facette", style="cyan")
-        tbl.add_column("Résultat", justify="right")
-        tbl.add_column("Durée", justify="right", style="green")
-        tbl.add_column("Part du temps", justify="right")
-        tbl.add_column("Sous-étapes les plus longues", style="dim")
+        tbl = Table(box=box.SIMPLE_HEAVY, expand=True)
+        tbl.add_column("Couche", style="bold cyan")
+        tbl.add_column("Statut", no_wrap=True)
+        tbl.add_column("Volume", justify="right")
+        tbl.add_column("Durée", justify="right", style="green", no_wrap=True)
+        tbl.add_column("Part", justify="right", no_wrap=True)
+        tbl.add_column("Détail / Sous-étapes les plus longues", style="dim")
+
         for k, v in summary.items():
+            st = str(v.get("status") or "DONE")
             count_val = (
-                v.get("rows_written")
+                v.get("matches_ingested")
+                or v.get("addresses_geocoded")
+                or v.get("processed")
+                or v.get("rows_written")
                 or v.get("snapshots_written")
                 or v.get("items_selected")
                 or v.get("players_estimated")
                 or 0
             )
-            dur = float(v["duration_s"])
-            share = f"{(dur / total_dur * 100):.1f}%" if total_dur > 0 else "—"
-            raw_sub = v.get("stage_timings")
-            sub: dict[str, float] = (
-                {str(sk): float(sv) for sk, sv in cast(dict[str, Any], raw_sub).items()}
-                if isinstance(raw_sub, dict)
-                else {}
+            dur = float(v.get("duration_s") or 0.0)
+            share = f"{(dur / total_dur * 100):.1f}%" if total_dur > 0 and dur > 0 else "—"
+            if st == "SKIPPED":
+                detail_txt = str(v.get("reason") or "à jour")
+            else:
+                raw_sub = v.get("stage_timings")
+                sub: dict[str, float] = (
+                    {str(sk): float(sv) for sk, sv in cast(dict[str, Any], raw_sub).items()}
+                    if isinstance(raw_sub, dict)
+                    else {}
+                )
+                raw_ms = v.get("timings_ms")
+                if not sub and isinstance(raw_ms, dict):
+                    sub = {str(sk): float(sv) / 1000.0 for sk, sv in cast(dict[str, Any], raw_ms).items()}
+                detail_txt = ", ".join(
+                    f"{sk}: {format_duration(sv)}"
+                    for sk, sv in sorted(sub.items(), key=lambda x: -x[1])[:3]
+                    if sk != "aggregates_total"
+                )
+            tbl.add_row(
+                escape(k),
+                status_badge(st),
+                f"{count_val:,}" if st != "SKIPPED" else "—",
+                format_duration(dur) if st != "SKIPPED" else "—",
+                share,
+                escape(detail_txt or "—"),
             )
-            raw_ms = v.get("timings_ms")
-            if not sub and isinstance(raw_ms, dict):
-                sub = {str(sk): float(sv) / 1000.0 for sk, sv in cast(dict[str, Any], raw_ms).items()}
-            top_sub = ", ".join(
-                f"{sk}: {format_duration(sv)}"
-                for sk, sv in sorted(sub.items(), key=lambda x: -x[1])[:3]
-                if sk != "aggregates_total"
+
+        tbl.add_row("[bold]TOTAL[/bold]", "", "", f"[bold]{format_duration(total_dur)}[/bold]", "100%", "")
+        console.print(
+            Panel(
+                tbl,
+                title=f"[bold green]✓ Actualisation complète terminée ({format_duration(total_dur)})[/bold green]",
+                border_style="green",
+                box=box.ROUNDED,
             )
-            tbl.add_row(escape(k), f"{count_val:,}", format_duration(dur), share, escape(top_sub or "—"))
-        console.print(tbl)
+        )
     finally:
         if dispose:
             engine.dispose()

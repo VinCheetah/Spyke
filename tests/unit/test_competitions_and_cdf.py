@@ -18,7 +18,6 @@ from spyke.domain.enums import (
     Gender,
     MatchStatus,
     PlayFormat,
-    PlayVariant,
 )
 from spyke.domain.rules.competition_info import (
     determine_category,
@@ -134,7 +133,10 @@ def test_pro_volstar_supercoupe_youth_and_competlib_classification() -> None:
     assert cdf_m11.division == Division.COUPE_DE_FRANCE_JEUNES
     assert cdf_m11.format == PlayFormat.TWO_VS_TWO
     assert (cdf_m11.sets_to_win, cdf_m11.points_per_set, cdf_m11.tiebreak_points) == (2, 21, 12)
-    assert format_match_format_label(cdf_m11.format, cdf_m11.sets_to_win, cdf_m11.points_per_set, cdf_m11.tiebreak_points) == "2×2 · 2 sets gagnants · 21 pts (TB 12)"
+    assert (
+        format_match_format_label(cdf_m11.format, cdf_m11.sets_to_win, cdf_m11.points_per_set, cdf_m11.tiebreak_points)
+        == "2×2 · 2 sets gagnants · 21 pts (TB 12)"
+    )
 
     # Observed deuce 19-17 in 5th set must keep 15-pt tiebreak target rather than jumping to 19
     fmt, stw, pps, tb = infer_pool_match_format(
@@ -234,48 +236,106 @@ def test_cdf_reused_pools_supercoupe_club_and_player_palmares_api() -> None:
             normalized_name="COUPE DE FRANCE M13 FEMININ PHASE FINALE",
             echelon=Echelon.NATIONAL,
         )
-        s.add_all([comp_sc, comp_pr_pro, comp_pr_r1f, comp_pr_m18, comp_pr_m11, comp_pr_lib, comp_cdf_bfa, comp_cdf_bff])
+        s.add_all(
+            [comp_sc, comp_pr_pro, comp_pr_r1f, comp_pr_m18, comp_pr_m11, comp_pr_lib, comp_cdf_bfa, comp_cdf_bff]
+        )
         s.flush()
 
         p_sc = PoolModel(
-            season_id=sea.id, organizer_id=ent_lnv.id, competition_id=comp_sc.id,
-            code="SCM", name="SCM - SUPERCOUPE MASCULINE", gender=Gender.MASCULIN,
-            category=Category.SENIOR, echelon=Echelon.NATIONAL, division=Division.UNKNOWN, play_format=PlayFormat.SIX_VS_SIX,
+            season_id=sea.id,
+            organizer_id=ent_lnv.id,
+            competition_id=comp_sc.id,
+            code="SCM",
+            name="SCM - SUPERCOUPE MASCULINE",
+            gender=Gender.MASCULIN,
+            category=Category.SENIOR,
+            echelon=Echelon.NATIONAL,
+            division=Division.UNKNOWN,
+            play_format=PlayFormat.SIX_VS_SIX,
         )
         p_pro = PoolModel(
-            season_id=sea.id, organizer_id=ent_lnv.id, competition_id=comp_pr_pro.id,
-            code="D1M", name="D1M - ALTERNA VOLSTAR", gender=Gender.MASCULIN,
-            category=Category.SENIOR, echelon=Echelon.NATIONAL, division=Division.UNKNOWN, play_format=PlayFormat.SIX_VS_SIX,
+            season_id=sea.id,
+            organizer_id=ent_lnv.id,
+            competition_id=comp_pr_pro.id,
+            code="D1M",
+            name="D1M - ALTERNA VOLSTAR",
+            gender=Gender.MASCULIN,
+            category=Category.SENIOR,
+            echelon=Echelon.NATIONAL,
+            division=Division.UNKNOWN,
+            play_format=PlayFormat.SIX_VS_SIX,
         )
         p_r1f = PoolModel(
-            season_id=sea.id, organizer_id=ent_reg.id, competition_id=comp_pr_r1f.id,
-            code="R1F", name="R1F REGIONALE 1 FEMININE", gender=Gender.FEMININ,
-            category=Category.SENIOR, echelon=Echelon.REGIONAL, division=Division.REGIONALE_1, play_format=PlayFormat.SIX_VS_SIX,
+            season_id=sea.id,
+            organizer_id=ent_reg.id,
+            competition_id=comp_pr_r1f.id,
+            code="R1F",
+            name="R1F REGIONALE 1 FEMININE",
+            gender=Gender.FEMININ,
+            category=Category.SENIOR,
+            echelon=Echelon.REGIONAL,
+            division=Division.REGIONALE_1,
+            play_format=PlayFormat.SIX_VS_SIX,
         )
         p_m18 = PoolModel(
-            season_id=sea.id, organizer_id=ent_reg.id, competition_id=comp_pr_m18.id,
-            code="CMFA", name="CMF M18 FEMININ POULE A", gender=Gender.FEMININ,
-            category=Category.M18, echelon=Echelon.REGIONAL, division=Division.JEUNES_REGIONALE, play_format=PlayFormat.SIX_VS_SIX,
+            season_id=sea.id,
+            organizer_id=ent_reg.id,
+            competition_id=comp_pr_m18.id,
+            code="CMFA",
+            name="CMF M18 FEMININ POULE A",
+            gender=Gender.FEMININ,
+            category=Category.M18,
+            echelon=Echelon.REGIONAL,
+            division=Division.JEUNES_REGIONALE,
+            play_format=PlayFormat.SIX_VS_SIX,
         )
         p_m11 = PoolModel(
-            season_id=sea.id, organizer_id=ent_reg.id, competition_id=comp_pr_m11.id,
-            code="PMFA", name="PMF M11 FEMININ POULE A", gender=Gender.FEMININ,
-            category=Category.M11, echelon=Echelon.REGIONAL, division=Division.JEUNES_REGIONALE, play_format=PlayFormat.TWO_VS_TWO,
+            season_id=sea.id,
+            organizer_id=ent_reg.id,
+            competition_id=comp_pr_m11.id,
+            code="PMFA",
+            name="PMF M11 FEMININ POULE A",
+            gender=Gender.FEMININ,
+            category=Category.M11,
+            echelon=Echelon.REGIONAL,
+            division=Division.JEUNES_REGIONALE,
+            play_format=PlayFormat.TWO_VS_TWO,
         )
         p_lib = PoolModel(
-            season_id=sea.id, organizer_id=ent_reg.id, competition_id=comp_pr_lib.id,
-            code="FRC", name="FRC FINALE COMPETLIB MIXTE", gender=Gender.MIXTE,
-            category=Category.M21, echelon=Echelon.REGIONAL, division=Division.REGIONALE, play_format=PlayFormat.SIX_VS_SIX,
+            season_id=sea.id,
+            organizer_id=ent_reg.id,
+            competition_id=comp_pr_lib.id,
+            code="FRC",
+            name="FRC FINALE COMPETLIB MIXTE",
+            gender=Gender.MIXTE,
+            category=Category.M21,
+            echelon=Echelon.REGIONAL,
+            division=Division.REGIONALE,
+            play_format=PlayFormat.SIX_VS_SIX,
         )
         p_bfa = PoolModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bfa.id,
-            code="BFA", name="BFA - COUPE DE FRANCE M13 FEMININ POULE A", gender=Gender.FEMININ,
-            category=Category.M13, echelon=Echelon.NATIONAL, division=Division.COUPE_DE_FRANCE_JEUNES, play_format=PlayFormat.SIX_VS_SIX,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bfa.id,
+            code="BFA",
+            name="BFA - COUPE DE FRANCE M13 FEMININ POULE A",
+            gender=Gender.FEMININ,
+            category=Category.M13,
+            echelon=Echelon.NATIONAL,
+            division=Division.COUPE_DE_FRANCE_JEUNES,
+            play_format=PlayFormat.SIX_VS_SIX,
         )
         p_bff = PoolModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bff.id,
-            code="BFF", name="BFF - COUPE DE FRANCE M13 FEMININ PHASE FINALE", gender=Gender.FEMININ,
-            category=Category.M13, echelon=Echelon.NATIONAL, division=Division.COUPE_DE_FRANCE_JEUNES, play_format=PlayFormat.FOUR_VS_FOUR,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bff.id,
+            code="BFF",
+            name="BFF - COUPE DE FRANCE M13 FEMININ PHASE FINALE",
+            gender=Gender.FEMININ,
+            category=Category.M13,
+            echelon=Echelon.NATIONAL,
+            division=Division.COUPE_DE_FRANCE_JEUNES,
+            play_format=PlayFormat.FOUR_VS_FOUR,
         )
         s.add_all([p_sc, p_pro, p_r1f, p_m18, p_m11, p_lib, p_bfa, p_bff])
         s.flush()
@@ -291,8 +351,13 @@ def test_cdf_reused_pools_supercoupe_club_and_player_palmares_api() -> None:
                 s.flush()
                 team_cache[(club.id, nm)] = t
             ts = TeamSeasonModel(
-                team_id=t.id, season_id=sea.id, pool_id=pool.id, competition_id=pool.competition_id,
-                club_id=club.id, name=nm, normalized_name=nm,
+                team_id=t.id,
+                season_id=sea.id,
+                pool_id=pool.id,
+                competition_id=pool.competition_id,
+                club_id=club.id,
+                name=nm,
+                normalized_name=nm,
             )
             s.add(ts)
             s.flush()
@@ -302,26 +367,38 @@ def test_cdf_reused_pools_supercoupe_club_and_player_palmares_api() -> None:
         sc_pr = _mk_team(p_sc, c_pr, "PLESSIS-ROBINSON")
         sc_tc = _mk_team(p_sc, c_tc, "TOURCOING")
         m_sc = MatchModel(
-            season_id=sea.id, organizer_id=ent_lnv.id, competition_id=comp_sc.id, pool_id=p_sc.id,
-            code="SCM001", journee=1, scheduled_date=date(2025, 10, 12),
-            home_team_id=sc_pr.id, away_team_id=sc_tc.id, winner_team_id=sc_pr.id,
-            home_sets=3, away_sets=1, status=MatchStatus.PLAYED, has_fdme=True,
+            season_id=sea.id,
+            organizer_id=ent_lnv.id,
+            competition_id=comp_sc.id,
+            pool_id=p_sc.id,
+            code="SCM001",
+            journee=1,
+            scheduled_date=date(2025, 10, 12),
+            home_team_id=sc_pr.id,
+            away_team_id=sc_tc.id,
+            winner_team_id=sc_pr.id,
+            home_sets=3,
+            away_sets=1,
+            status=MatchStatus.PLAYED,
+            has_fdme=True,
         )
         s.add(m_sc)
         s.flush()
-        s.add_all([
-            MatchSetModel(match_id=m_sc.id, number=1, home_score=25, away_score=20),
-            MatchSetModel(match_id=m_sc.id, number=2, home_score=22, away_score=25),
-            MatchSetModel(match_id=m_sc.id, number=3, home_score=25, away_score=18),
-            MatchSetModel(match_id=m_sc.id, number=4, home_score=25, away_score=21),
-        ])
+        s.add_all(
+            [
+                MatchSetModel(match_id=m_sc.id, number=1, home_score=25, away_score=20),
+                MatchSetModel(match_id=m_sc.id, number=2, home_score=22, away_score=25),
+                MatchSetModel(match_id=m_sc.id, number=3, home_score=25, away_score=18),
+                MatchSetModel(match_id=m_sc.id, number=4, home_score=25, away_score=21),
+            ]
+        )
 
         # Club c_pr other teams (for Club ordering & H/F split test)
         ts_pro = _mk_team(p_pro, c_pr, "PLESSIS-ROBINSON PRO")
         ts_r1f = _mk_team(p_r1f, c_pr, "PLESSIS-ROBINSON R1F")
-        ts_m11 = _mk_team(p_m11, c_pr, "PLESSIS M11 F")
-        ts_m18 = _mk_team(p_m18, c_pr, "PLESSIS M18 F")
-        ts_lib = _mk_team(p_lib, c_pr, "PLESSIS COMPETLIB")
+        _mk_team(p_m11, c_pr, "PLESSIS M11 F")
+        _mk_team(p_m18, c_pr, "PLESSIS M18 F")
+        _mk_team(p_lib, c_pr, "PLESSIS COMPETLIB")
 
         # CDF M13 Tour 1 (BFA: c_pr vs c_tc vs c_pa) & Tour 2 (BFA reused code: c_pr vs c_ly!)
         cdf_pr_t1 = _mk_team(p_bfa, c_pr, "LE PLESSIS-ROBINSON M13")
@@ -330,23 +407,50 @@ def test_cdf_reused_pools_supercoupe_club_and_player_palmares_api() -> None:
         cdf_ly_t2 = _mk_team(p_bfa, c_ly, "LYON M13")
 
         m_cdf1 = MatchModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bfa.id, pool_id=p_bfa.id,
-            code="BFA001", journee=1, scheduled_date=date(2025, 11, 9),
-            home_team_id=cdf_pr_t1.id, away_team_id=cdf_tc_t1.id, winner_team_id=cdf_pr_t1.id,
-            home_sets=2, away_sets=0, status=MatchStatus.PLAYED,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bfa.id,
+            pool_id=p_bfa.id,
+            code="BFA001",
+            journee=1,
+            scheduled_date=date(2025, 11, 9),
+            home_team_id=cdf_pr_t1.id,
+            away_team_id=cdf_tc_t1.id,
+            winner_team_id=cdf_pr_t1.id,
+            home_sets=2,
+            away_sets=0,
+            status=MatchStatus.PLAYED,
         )
         m_cdf2 = MatchModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bfa.id, pool_id=p_bfa.id,
-            code="BFA002", journee=1, scheduled_date=date(2025, 11, 9),
-            home_team_id=cdf_pr_t1.id, away_team_id=cdf_pa_t1.id, winner_team_id=cdf_pr_t1.id,
-            home_sets=2, away_sets=0, status=MatchStatus.PLAYED,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bfa.id,
+            pool_id=p_bfa.id,
+            code="BFA002",
+            journee=1,
+            scheduled_date=date(2025, 11, 9),
+            home_team_id=cdf_pr_t1.id,
+            away_team_id=cdf_pa_t1.id,
+            winner_team_id=cdf_pr_t1.id,
+            home_sets=2,
+            away_sets=0,
+            status=MatchStatus.PLAYED,
         )
         # Tour 2 reuses BFA code with LYON instead of PARIS
         m_cdf3 = MatchModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bfa.id, pool_id=p_bfa.id,
-            code="BFA003", journee=2, scheduled_date=date(2025, 12, 7),
-            home_team_id=cdf_pr_t1.id, away_team_id=cdf_ly_t2.id, winner_team_id=cdf_pr_t1.id,
-            home_sets=2, away_sets=1, status=MatchStatus.PLAYED,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bfa.id,
+            pool_id=p_bfa.id,
+            code="BFA003",
+            journee=2,
+            scheduled_date=date(2025, 12, 7),
+            home_team_id=cdf_pr_t1.id,
+            away_team_id=cdf_ly_t2.id,
+            winner_team_id=cdf_pr_t1.id,
+            home_sets=2,
+            away_sets=1,
+            status=MatchStatus.PLAYED,
         )
         # Phase Finale BFF (4 teams SF + Finale/3e so 1..4 ranks resolve cleanly!)
         pf_pr = _mk_team(p_bff, c_pr, "PLESSIS-ROBINSON VB")
@@ -354,28 +458,64 @@ def test_cdf_reused_pools_supercoupe_club_and_player_palmares_api() -> None:
         pf_pa = _mk_team(p_bff, c_pa, "PARIS VOLLEY")
         pf_ly = _mk_team(p_bff, c_ly, "ASUL LYON")
         m_sf1 = MatchModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bff.id, pool_id=p_bff.id,
-            code="BFF001", journee=99, scheduled_date=date(2026, 5, 16),
-            home_team_id=pf_pr.id, away_team_id=pf_pa.id, winner_team_id=pf_pr.id,
-            home_sets=2, away_sets=0, status=MatchStatus.PLAYED,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bff.id,
+            pool_id=p_bff.id,
+            code="BFF001",
+            journee=99,
+            scheduled_date=date(2026, 5, 16),
+            home_team_id=pf_pr.id,
+            away_team_id=pf_pa.id,
+            winner_team_id=pf_pr.id,
+            home_sets=2,
+            away_sets=0,
+            status=MatchStatus.PLAYED,
         )
         m_sf2 = MatchModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bff.id, pool_id=p_bff.id,
-            code="BFF002", journee=99, scheduled_date=date(2026, 5, 16),
-            home_team_id=pf_tc.id, away_team_id=pf_ly.id, winner_team_id=pf_tc.id,
-            home_sets=2, away_sets=0, status=MatchStatus.PLAYED,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bff.id,
+            pool_id=p_bff.id,
+            code="BFF002",
+            journee=99,
+            scheduled_date=date(2026, 5, 16),
+            home_team_id=pf_tc.id,
+            away_team_id=pf_ly.id,
+            winner_team_id=pf_tc.id,
+            home_sets=2,
+            away_sets=0,
+            status=MatchStatus.PLAYED,
         )
         m_fin = MatchModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bff.id, pool_id=p_bff.id,
-            code="BFF003", journee=99, scheduled_date=date(2026, 5, 17),
-            home_team_id=pf_pr.id, away_team_id=pf_tc.id, winner_team_id=pf_pr.id,
-            home_sets=2, away_sets=0, status=MatchStatus.PLAYED,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bff.id,
+            pool_id=p_bff.id,
+            code="BFF003",
+            journee=99,
+            scheduled_date=date(2026, 5, 17),
+            home_team_id=pf_pr.id,
+            away_team_id=pf_tc.id,
+            winner_team_id=pf_pr.id,
+            home_sets=2,
+            away_sets=0,
+            status=MatchStatus.PLAYED,
         )
         m_3e = MatchModel(
-            season_id=sea.id, organizer_id=ent_acj.id, competition_id=comp_cdf_bff.id, pool_id=p_bff.id,
-            code="BFF004", journee=99, scheduled_date=date(2026, 5, 17),
-            home_team_id=pf_pa.id, away_team_id=pf_ly.id, winner_team_id=pf_pa.id,
-            home_sets=2, away_sets=1, status=MatchStatus.PLAYED,
+            season_id=sea.id,
+            organizer_id=ent_acj.id,
+            competition_id=comp_cdf_bff.id,
+            pool_id=p_bff.id,
+            code="BFF004",
+            journee=99,
+            scheduled_date=date(2026, 5, 17),
+            home_team_id=pf_pa.id,
+            away_team_id=pf_ly.id,
+            winner_team_id=pf_pa.id,
+            home_sets=2,
+            away_sets=1,
+            status=MatchStatus.PLAYED,
         )
         s.add_all([m_cdf1, m_cdf2, m_cdf3, m_sf1, m_sf2, m_fin, m_3e])
         s.flush()
@@ -385,37 +525,137 @@ def test_cdf_reused_pools_supercoupe_club_and_player_palmares_api() -> None:
 
         # Statistics rows
         s.add(ClubStatisticsModel(club_id=c_pr.id, seasons_played=1, teams_count=6, matches_played=8, wins=8, losses=0))
-        s.add(CompetitionStatisticsModel(competition_id=comp_sc.id, season_id=sea.id, pools_count=1, teams_count=2, clubs_count=2, matches_total=1, matches_played=1))
-        s.add(CompetitionStatisticsModel(competition_id=comp_cdf_bfa.id, season_id=sea.id, pools_count=1, teams_count=4, clubs_count=4, matches_total=3, matches_played=3))
-        s.add(CompetitionStatisticsModel(competition_id=comp_cdf_bff.id, season_id=sea.id, pools_count=1, teams_count=4, clubs_count=4, matches_total=4, matches_played=4))
+        s.add(
+            CompetitionStatisticsModel(
+                competition_id=comp_sc.id,
+                season_id=sea.id,
+                pools_count=1,
+                teams_count=2,
+                clubs_count=2,
+                matches_total=1,
+                matches_played=1,
+            )
+        )
+        s.add(
+            CompetitionStatisticsModel(
+                competition_id=comp_cdf_bfa.id,
+                season_id=sea.id,
+                pools_count=1,
+                teams_count=4,
+                clubs_count=4,
+                matches_total=3,
+                matches_played=3,
+            )
+        )
+        s.add(
+            CompetitionStatisticsModel(
+                competition_id=comp_cdf_bff.id,
+                season_id=sea.id,
+                pools_count=1,
+                teams_count=4,
+                clubs_count=4,
+                matches_total=4,
+                matches_played=4,
+            )
+        )
         s.add(PoolStatisticsModel(pool_id=p_sc.id, season_id=sea.id, teams_count=2, matches_total=1, matches_played=1))
         s.add(PoolStatisticsModel(pool_id=p_bfa.id, season_id=sea.id, teams_count=4, matches_total=3, matches_played=3))
         s.add(PoolStatisticsModel(pool_id=p_bff.id, season_id=sea.id, teams_count=4, matches_total=4, matches_played=4))
-        s.add(TeamSeasonStatisticsModel(team_season_id=sc_pr.id, season_id=sea.id, matches_played=1, wins=1, losses=0, sets_won=3, sets_lost=1, metrics={"ranking_points": 3, "win_pct": 100.0}))
-        s.add(TeamSeasonStatisticsModel(team_season_id=ts_pro.id, season_id=sea.id, matches_played=1, wins=1, losses=0, metrics={"ranking_points": 3}))
-        s.add(TeamSeasonStatisticsModel(team_season_id=ts_r1f.id, season_id=sea.id, matches_played=1, wins=1, losses=0, metrics={"ranking_points": 3}))
+        s.add(
+            TeamSeasonStatisticsModel(
+                team_season_id=sc_pr.id,
+                season_id=sea.id,
+                matches_played=1,
+                wins=1,
+                losses=0,
+                sets_won=3,
+                sets_lost=1,
+                metrics={"ranking_points": 3, "win_pct": 100.0},
+            )
+        )
+        s.add(
+            TeamSeasonStatisticsModel(
+                team_season_id=ts_pro.id,
+                season_id=sea.id,
+                matches_played=1,
+                wins=1,
+                losses=0,
+                metrics={"ranking_points": 3},
+            )
+        )
+        s.add(
+            TeamSeasonStatisticsModel(
+                team_season_id=ts_r1f.id,
+                season_id=sea.id,
+                matches_played=1,
+                wins=1,
+                losses=0,
+                metrics={"ranking_points": 3},
+            )
+        )
 
         # Player with CDF Jeunes across BFA + BFF (testing weighted court_presence_pct consolidation!)
         person = PersonModel(full_name="DUPONT CLARA", normalized_name="DUPONT CLARA", licence="2000001")
         s.add(person)
         s.flush()
-        s.add_all([
-            PlayerSeasonStatisticsModel(
-                person_id=person.id, season_id=sea.id, team_season_id=cdf_pr_t1.id,
-                matches_listed=3, matches_played=3, sets_played=6, service_turns=12, points_won_serving=8,
-                metrics={"wins": 3, "losses": 0, "serves_attempted": 20, "rallies_played": 60, "match_rallies_known": 100, "court_presence_pct": 60.0},
-            ),
-            PlayerSeasonStatisticsModel(
-                person_id=person.id, season_id=sea.id, team_season_id=pf_pr.id,
-                matches_listed=2, matches_played=2, sets_played=4, service_turns=10, points_won_serving=6,
-                metrics={"wins": 2, "losses": 0, "serves_attempted": 15, "rallies_played": 90, "match_rallies_known": 100, "court_presence_pct": 90.0},
-            ),
-            PlayerSeasonStatisticsModel(
-                person_id=person.id, season_id=sea.id, team_season_id=ts_r1f.id,
-                matches_listed=1, matches_played=1, sets_played=3, service_turns=8, points_won_serving=4,
-                metrics={"wins": 1, "losses": 0, "serves_attempted": 10, "rallies_played": 50, "match_rallies_known": 100, "court_presence_pct": 50.0},
-            ),
-        ])
+        s.add_all(
+            [
+                PlayerSeasonStatisticsModel(
+                    person_id=person.id,
+                    season_id=sea.id,
+                    team_season_id=cdf_pr_t1.id,
+                    matches_listed=3,
+                    matches_played=3,
+                    sets_played=6,
+                    service_turns=12,
+                    points_won_serving=8,
+                    metrics={
+                        "wins": 3,
+                        "losses": 0,
+                        "serves_attempted": 20,
+                        "rallies_played": 60,
+                        "match_rallies_known": 100,
+                        "court_presence_pct": 60.0,
+                    },
+                ),
+                PlayerSeasonStatisticsModel(
+                    person_id=person.id,
+                    season_id=sea.id,
+                    team_season_id=pf_pr.id,
+                    matches_listed=2,
+                    matches_played=2,
+                    sets_played=4,
+                    service_turns=10,
+                    points_won_serving=6,
+                    metrics={
+                        "wins": 2,
+                        "losses": 0,
+                        "serves_attempted": 15,
+                        "rallies_played": 90,
+                        "match_rallies_known": 100,
+                        "court_presence_pct": 90.0,
+                    },
+                ),
+                PlayerSeasonStatisticsModel(
+                    person_id=person.id,
+                    season_id=sea.id,
+                    team_season_id=ts_r1f.id,
+                    matches_listed=1,
+                    matches_played=1,
+                    sets_played=3,
+                    service_turns=8,
+                    points_won_serving=4,
+                    metrics={
+                        "wins": 1,
+                        "losses": 0,
+                        "serves_attempted": 10,
+                        "rallies_played": 50,
+                        "match_rallies_known": 100,
+                        "court_presence_pct": 50.0,
+                    },
+                ),
+            ]
+        )
         s.commit()
 
         # Test reclassify_pools_in_db fixes initial UNKNOWN / wrong M21 CompetLib / 6x6 CDF M13
@@ -461,7 +701,8 @@ def test_cdf_reused_pools_supercoupe_club_and_player_palmares_api() -> None:
     assert sc_pool["format_analysis"]["h2h_matrix"] is None
     assert sc_pool["pool"]["match_format_label"] == ""  # Basic 6x6 3s 25pts TB15 omitted
 
-    # 3. CDF Jeunes competition detail: isolated Tour 1 (3 teams) vs Tour 2 (2 teams), Phase Finale bracket + 1..4 ranking
+    # 3. CDF Jeunes competition detail: isolated Tour 1 (3 teams) vs Tour 2 (2 teams),
+    # Phase Finale bracket + 1..4 ranking
     cdf_comp = client.get(f"/api/competitions/{cdf_comp_id}").json()
     tv = cdf_comp["cdf_tournament"]
     assert tv is not None
@@ -544,50 +785,86 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
         s.flush()
 
         comp_old_rr = CompetitionModel(
-            season_id=sea_old.id, organizer_id=ent.id,
-            name="R1M POULE UNIQUE", normalized_name="R1M POULE UNIQUE", echelon=Echelon.REGIONAL,
+            season_id=sea_old.id,
+            organizer_id=ent.id,
+            name="R1M POULE UNIQUE",
+            normalized_name="R1M POULE UNIQUE",
+            echelon=Echelon.REGIONAL,
         )
         comp_two_leg = CompetitionModel(
-            season_id=sea_old.id, organizer_id=ent.id,
-            name="BARRAGE ALLER RETOUR", normalized_name="BARRAGE ALLER RETOUR", echelon=Echelon.REGIONAL,
+            season_id=sea_old.id,
+            organizer_id=ent.id,
+            name="BARRAGE ALLER RETOUR",
+            normalized_name="BARRAGE ALLER RETOUR",
+            echelon=Echelon.REGIONAL,
         )
         comp_ko = CompetitionModel(
-            season_id=sea_old.id, organizer_id=ent.id,
-            name="FINALES JEUNES M18", normalized_name="FINALES JEUNES M18", echelon=Echelon.REGIONAL,
+            season_id=sea_old.id,
+            organizer_id=ent.id,
+            name="FINALES JEUNES M18",
+            normalized_name="FINALES JEUNES M18",
+            echelon=Echelon.REGIONAL,
         )
         comp_multi = CompetitionModel(
-            season_id=sea_curr.id, organizer_id=ent.id,
-            name="BRASSAGE M15 PLATEAUX", normalized_name="BRASSAGE M15 PLATEAUX", echelon=Echelon.REGIONAL,
+            season_id=sea_curr.id,
+            organizer_id=ent.id,
+            name="BRASSAGE M15 PLATEAUX",
+            normalized_name="BRASSAGE M15 PLATEAUX",
+            echelon=Echelon.REGIONAL,
         )
         s.add_all([comp_old_rr, comp_two_leg, comp_ko, comp_multi])
         s.flush()
 
         # 1. Past season single round-robin (3 teams, 2/3 matches played -> must NOT be provisional!)
         p_single_rr = PoolModel(
-            season_id=sea_old.id, organizer_id=ent.id, competition_id=comp_old_rr.id,
-            code="1MA", name="R1M POULE A", gender=Gender.MASCULIN,
-            category=Category.SENIOR, echelon=Echelon.REGIONAL, division=Division.REGIONALE_1,
+            season_id=sea_old.id,
+            organizer_id=ent.id,
+            competition_id=comp_old_rr.id,
+            code="1MA",
+            name="R1M POULE A",
+            gender=Gender.MASCULIN,
+            category=Category.SENIOR,
+            echelon=Echelon.REGIONAL,
+            division=Division.REGIONALE_1,
             play_format=PlayFormat.SIX_VS_SIX,
         )
         # 2. Two-legged tie (Aller-Retour)
         p_two_leg = PoolModel(
-            season_id=sea_old.id, organizer_id=ent.id, competition_id=comp_two_leg.id,
-            code="BAR", name="BARRAGE ACCESSION", gender=Gender.MASCULIN,
-            category=Category.SENIOR, echelon=Echelon.REGIONAL, division=Division.REGIONALE_1,
+            season_id=sea_old.id,
+            organizer_id=ent.id,
+            competition_id=comp_two_leg.id,
+            code="BAR",
+            name="BARRAGE ACCESSION",
+            gender=Gender.MASCULIN,
+            category=Category.SENIOR,
+            echelon=Echelon.REGIONAL,
+            division=Division.REGIONALE_1,
             play_format=PlayFormat.SIX_VS_SIX,
         )
         # 3. 4-team Youth Knockout + 3rd place match (past season)
         p_ko = PoolModel(
-            season_id=sea_old.id, organizer_id=ent.id, competition_id=comp_ko.id,
-            code="F18", name="PHASE FINALE M18", gender=Gender.FEMININ,
-            category=Category.M18, echelon=Echelon.REGIONAL, division=Division.JEUNES_REGIONALE,
+            season_id=sea_old.id,
+            organizer_id=ent.id,
+            competition_id=comp_ko.id,
+            code="F18",
+            name="PHASE FINALE M18",
+            gender=Gender.FEMININ,
+            category=Category.M18,
+            echelon=Echelon.REGIONAL,
+            division=Division.JEUNES_REGIONALE,
             play_format=PlayFormat.SIX_VS_SIX,
         )
         # 4. Youth Multi-tour plateau (repeating 3+ meetings across journees)
         p_multi = PoolModel(
-            season_id=sea_curr.id, organizer_id=ent.id, competition_id=comp_multi.id,
-            code="M15P", name="M15 TOURNOI MULTITOURS", gender=Gender.FEMININ,
-            category=Category.M15, echelon=Echelon.REGIONAL, division=Division.JEUNES_REGIONALE,
+            season_id=sea_curr.id,
+            organizer_id=ent.id,
+            competition_id=comp_multi.id,
+            code="M15P",
+            name="M15 TOURNOI MULTITOURS",
+            gender=Gender.FEMININ,
+            category=Category.M15,
+            echelon=Echelon.REGIONAL,
+            division=Division.JEUNES_REGIONALE,
             play_format=PlayFormat.SIX_VS_SIX,
         )
         s.add_all([p_single_rr, p_two_leg, p_ko, p_multi])
@@ -598,8 +875,13 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
             s.add(tm)
             s.flush()
             ts = TeamSeasonModel(
-                team_id=tm.id, season_id=sea.id, pool_id=pool.id, competition_id=pool.competition_id,
-                club_id=club.id, name=nm, normalized_name=nm,
+                team_id=tm.id,
+                season_id=sea.id,
+                pool_id=pool.id,
+                competition_id=pool.competition_id,
+                club_id=club.id,
+                name=nm,
+                normalized_name=nm,
             )
             s.add(ts)
             s.flush()
@@ -640,11 +922,13 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
                 status=st,
             )
 
-        s.add_all([
-            _mk_match(p_single_rr, sea_old, "R01", 1, date(2023, 10, 1), r1, r2, win=r1, hs=3, as_=0),
-            _mk_match(p_single_rr, sea_old, "R02", 2, date(2023, 10, 8), r2, r3, win=r2, hs=3, as_=1),
-            _mk_match(p_single_rr, sea_old, "R03", 3, date(2023, 10, 15), r3, r1, st=MatchStatus.SCHEDULED),
-        ])
+        s.add_all(
+            [
+                _mk_match(p_single_rr, sea_old, "R01", 1, date(2023, 10, 1), r1, r2, win=r1, hs=3, as_=0),
+                _mk_match(p_single_rr, sea_old, "R02", 2, date(2023, 10, 8), r2, r3, win=r2, hs=3, as_=1),
+                _mk_match(p_single_rr, sea_old, "R03", 3, date(2023, 10, 15), r3, r1, st=MatchStatus.SCHEDULED),
+            ]
+        )
         s.add(
             PoolStatisticsModel(
                 pool_id=p_single_rr.id, season_id=sea_old.id, teams_count=3, matches_total=3, matches_played=2
@@ -652,17 +936,25 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
         )
         s.add(
             TeamSeasonStatisticsModel(
-                team_season_id=r1.id, season_id=sea_old.id, matches_played=1,
-                wins=1, losses=0, sets_won=3, sets_lost=0, metrics={"ranking_points": 3},
+                team_season_id=r1.id,
+                season_id=sea_old.id,
+                matches_played=1,
+                wins=1,
+                losses=0,
+                sets_won=3,
+                sets_lost=0,
+                metrics={"ranking_points": 3},
             )
         )
 
         # Two-legged teams
         b1, b2 = _mk_ts(p_two_leg, sea_old, c1, "A BAR"), _mk_ts(p_two_leg, sea_old, c2, "B BAR")
-        s.add_all([
-            _mk_match(p_two_leg, sea_old, "B01", 1, date(2024, 5, 1), b1, b2, win=b1, hs=3, as_=1),
-            _mk_match(p_two_leg, sea_old, "B02", 2, date(2024, 5, 8), b2, b1, win=b2, hs=3, as_=2),
-        ])
+        s.add_all(
+            [
+                _mk_match(p_two_leg, sea_old, "B01", 1, date(2024, 5, 1), b1, b2, win=b1, hs=3, as_=1),
+                _mk_match(p_two_leg, sea_old, "B02", 2, date(2024, 5, 8), b2, b1, win=b2, hs=3, as_=2),
+            ]
+        )
         s.add(
             PoolStatisticsModel(
                 pool_id=p_two_leg.id, season_id=sea_old.id, teams_count=2, matches_total=2, matches_played=2
@@ -670,8 +962,14 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
         )
         s.add(
             TeamSeasonStatisticsModel(
-                team_season_id=b1.id, season_id=sea_old.id, matches_played=2,
-                wins=1, losses=1, sets_won=5, sets_lost=4, metrics={"ranking_points": 4},
+                team_season_id=b1.id,
+                season_id=sea_old.id,
+                matches_played=2,
+                wins=1,
+                losses=1,
+                sets_won=5,
+                sets_lost=4,
+                metrics={"ranking_points": 4},
             )
         )
 
@@ -680,25 +978,27 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
         k2 = _mk_ts(p_ko, sea_old, c2, "B KO")
         k3 = _mk_ts(p_ko, sea_old, c3, "C KO")
         k4 = _mk_ts(p_ko, sea_old, c4, "D KO")
-        s.add_all([
-            _mk_match(p_ko, sea_old, "K01", 1, date(2024, 5, 12), k1, k2, win=k1, hs=3, as_=0),
-            _mk_match(p_ko, sea_old, "K02", 1, date(2024, 5, 12), k3, k4, win=k3, hs=3, as_=1),
-            _mk_match(p_ko, sea_old, "K03", 2, date(2024, 5, 19), k1, k3, win=k1, hs=3, as_=2),
-            _mk_match(p_ko, sea_old, "K04", 2, date(2024, 5, 19), k2, k4, win=k2, hs=3, as_=0),
-        ])
+        s.add_all(
+            [
+                _mk_match(p_ko, sea_old, "K01", 1, date(2024, 5, 12), k1, k2, win=k1, hs=3, as_=0),
+                _mk_match(p_ko, sea_old, "K02", 1, date(2024, 5, 12), k3, k4, win=k3, hs=3, as_=1),
+                _mk_match(p_ko, sea_old, "K03", 2, date(2024, 5, 19), k1, k3, win=k1, hs=3, as_=2),
+                _mk_match(p_ko, sea_old, "K04", 2, date(2024, 5, 19), k2, k4, win=k2, hs=3, as_=0),
+            ]
+        )
         s.add(
-            PoolStatisticsModel(
-                pool_id=p_ko.id, season_id=sea_old.id, teams_count=4, matches_total=4, matches_played=4
-            )
+            PoolStatisticsModel(pool_id=p_ko.id, season_id=sea_old.id, teams_count=4, matches_total=4, matches_played=4)
         )
 
         # Multi-tour youth pool (3 meetings between same pair)
         m1, m2 = _mk_ts(p_multi, sea_curr, c1, "A M15"), _mk_ts(p_multi, sea_curr, c2, "B M15")
-        s.add_all([
-            _mk_match(p_multi, sea_curr, "M01", 1, date(2026, 10, 1), m1, m2, win=m1, hs=2, as_=0),
-            _mk_match(p_multi, sea_curr, "M02", 2, date(2026, 11, 1), m2, m1, win=m1, hs=0, as_=2),
-            _mk_match(p_multi, sea_curr, "M03", 3, date(2026, 12, 1), m1, m2, win=m1, hs=2, as_=1),
-        ])
+        s.add_all(
+            [
+                _mk_match(p_multi, sea_curr, "M01", 1, date(2026, 10, 1), m1, m2, win=m1, hs=2, as_=0),
+                _mk_match(p_multi, sea_curr, "M02", 2, date(2026, 11, 1), m2, m1, win=m1, hs=0, as_=2),
+                _mk_match(p_multi, sea_curr, "M03", 3, date(2026, 12, 1), m1, m2, win=m1, hs=2, as_=1),
+            ]
+        )
         s.add(
             PoolStatisticsModel(
                 pool_id=p_multi.id, season_id=sea_curr.id, teams_count=2, matches_total=3, matches_played=3
@@ -706,8 +1006,14 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
         )
         s.add(
             TeamSeasonStatisticsModel(
-                team_season_id=m1.id, season_id=sea_curr.id, matches_played=3,
-                wins=3, losses=0, sets_won=6, sets_lost=1, metrics={"ranking_points": 9},
+                team_season_id=m1.id,
+                season_id=sea_curr.id,
+                matches_played=3,
+                wins=3,
+                losses=0,
+                sets_won=6,
+                sets_lost=1,
+                metrics={"ranking_points": 9},
             )
         )
 
@@ -715,26 +1021,43 @@ def test_palmares_filters_past_seasons_pool_formats_and_youth_journey() -> None:
         player = PersonModel(full_name="Test Libero", normalized_name="TEST LIBERO", licence="1234567")
         s.add(player)
         s.flush()
-        s.add_all([
-            PlayerSeasonStatisticsModel(
-                person_id=player.id, season_id=sea_curr.id, team_season_id=m1.id,
-                matches_listed=3, matches_played=3, sets_played=6,
-                metrics={"wins": 3, "losses": 0, "libero_matches": 3},
-            ),
-            PlayerSeasonStatisticsModel(
-                person_id=player.id, season_id=sea_old.id, team_season_id=b1.id,
-                matches_listed=2, matches_played=1, sets_played=3,
-                metrics={
-                    "wins": 1, "losses": 1, "rallies_played": 45,
-                    "match_rallies_known": 90, "court_presence_pct": 50.0,
-                },
-            ),
-            PlayerSeasonStatisticsModel(
-                person_id=player.id, season_id=sea_old.id, team_season_id=r1.id,
-                matches_listed=1, matches_played=1, sets_played=3,
-                metrics={"wins": 1, "losses": 0},
-            ),
-        ])
+        s.add_all(
+            [
+                PlayerSeasonStatisticsModel(
+                    person_id=player.id,
+                    season_id=sea_curr.id,
+                    team_season_id=m1.id,
+                    matches_listed=3,
+                    matches_played=3,
+                    sets_played=6,
+                    metrics={"wins": 3, "losses": 0, "libero_matches": 3},
+                ),
+                PlayerSeasonStatisticsModel(
+                    person_id=player.id,
+                    season_id=sea_old.id,
+                    team_season_id=b1.id,
+                    matches_listed=2,
+                    matches_played=1,
+                    sets_played=3,
+                    metrics={
+                        "wins": 1,
+                        "losses": 1,
+                        "rallies_played": 45,
+                        "match_rallies_known": 90,
+                        "court_presence_pct": 50.0,
+                    },
+                ),
+                PlayerSeasonStatisticsModel(
+                    person_id=player.id,
+                    season_id=sea_old.id,
+                    team_season_id=r1.id,
+                    matches_listed=1,
+                    matches_played=1,
+                    sets_played=3,
+                    metrics={"wins": 1, "losses": 0},
+                ),
+            ]
+        )
         s.commit()
         ids = {
             "rr": p_single_rr.id,

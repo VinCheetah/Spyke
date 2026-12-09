@@ -6,7 +6,6 @@ from typing import Any, Self
 
 import httpx
 from bs4 import BeautifulSoup
-from charset_normalizer import from_bytes
 
 from spyke.domain.entities import Entity, Season
 
@@ -171,11 +170,6 @@ class SourceHttpClient:
 
     @staticmethod
     def _document(response: httpx.Response, params: dict[str, str | list[str]]) -> HttpDocument:
-        detection = from_bytes(response.content).best()
-        if detection is not None:
-            response.encoding = detection.encoding
-        else:
-            response.encoding = "utf-8"
         return HttpDocument(
             url=str(response.url),
             body=response.content,

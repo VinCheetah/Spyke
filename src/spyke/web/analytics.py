@@ -314,6 +314,8 @@ def _compute_home_distributions(session: Session) -> dict[str, Any]:
     disp_cnt = 0
     tb_cnt = 0
     for hs, as_, cnt in set_rows:
+        if hs is None or as_ is None:
+            continue
         pair = (int(hs), int(as_))
         c_int = int(cnt or 0)
         if pair in ((3, 0), (0, 3), (2, 0), (0, 2)):
@@ -446,9 +448,7 @@ def _enrich_home_matches_and_competitions(
 
     latest_season_row = session.scalar(select(SeasonModel.code).order_by(desc(SeasonModel.start_year)).limit(1))
     top_comps: list[dict[str, Any]] = (
-        list(
-            list_competitions(session, season=latest_season_row, grouped=True, page=1, per_page=6).get("items", [])
-        )
+        list(list_competitions(session, season=latest_season_row, grouped=True, page=1, per_page=6).get("items", []))
         if latest_season_row
         else []
     )
@@ -1773,11 +1773,7 @@ def compute_notable_records(
                         "route": f"/teams/{r['id']}",
                     }
                     for r in sorted(
-                        [
-                            x
-                            for x in t_rows
-                            if x["avg_timeout_rating"] is not None and x["timeouts_called"] >= 5
-                        ],
+                        [x for x in t_rows if x["avg_timeout_rating"] is not None and x["timeouts_called"] >= 5],
                         key=lambda x: (-float(x["avg_timeout_rating"]), -x["timeouts_called"]),
                     )[:lim]
                 ],
@@ -2189,11 +2185,7 @@ def compute_notable_records(
                         "route": f"/coaches/{r['id']}",
                     }
                     for r in sorted(
-                        [
-                            x
-                            for x in co_rows
-                            if x["avg_timeout_rating"] is not None and x["timeout_rating_count"] >= 5
-                        ],
+                        [x for x in co_rows if x["avg_timeout_rating"] is not None and x["timeout_rating_count"] >= 5],
                         key=lambda x: (-float(x["avg_timeout_rating"]), -x["timeout_rating_count"]),
                     )[:lim]
                 ],

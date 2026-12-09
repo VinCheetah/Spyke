@@ -21,7 +21,7 @@ from spyke.application.logos import ClubLogoService, ClubMatchInput, VolleyboxCl
 from spyke.cli.app import app as cli_app
 from spyke.domain.enums import Echelon
 from spyke.infrastructure.database.base import Base
-from spyke.infrastructure.database.models.models import ClubModel, DatabaseFacetStateModel, EntityModel
+from spyke.infrastructure.database.models.models import ClubModel, DatabaseLayerStateModel, EntityModel
 from spyke.infrastructure.database.session import DatabaseSession, init_database, reset_database
 from spyke.infrastructure.ffvb.dto import ClubRecord
 from spyke.infrastructure.logos.image_utils import (
@@ -619,7 +619,7 @@ def test_club_auxiliary_cache_survives_reset_and_website_probe_cache(tmp_path: P
                 rep2 = svc2.sync(source="website")
                 assert probe_calls == 1
                 assert rep2.website_cache_hits == 1
-                st_logo = session.query(DatabaseFacetStateModel).filter(DatabaseFacetStateModel.facet == "logos").one()
+                st_logo = session.query(DatabaseLayerStateModel).filter(DatabaseLayerStateModel.layer == "logos").one()
                 assert st_logo.status == "READY"
     finally:
         engine.dispose()

@@ -102,7 +102,9 @@ from spyke.web.levels import (
 from spyke.web.logos import club_public_logo_url
 
 
-def _resolve_pool_match_format(pool: PoolModel, _org_code: str | None) -> tuple[int | None, int | None, int | None, str]:
+def _resolve_pool_match_format(
+    pool: PoolModel, _org_code: str | None
+) -> tuple[int | None, int | None, int | None, str]:
     """Return ``(sets_to_win, points_per_set, tiebreak_points, label)`` for a pool."""
     s_win = pool.sets_to_win
     p_set = pool.points_per_set
@@ -326,8 +328,18 @@ def _compute_seniority(dates: list[date], season_pairs: list[tuple[str, int]]) -
     known_days = (last_date - first_date).days if (first_date and last_date) else None
 
     months_fr = [
-        "janv.", "févr.", "mars", "avr.", "mai", "juin",
-        "juil.", "août", "sept.", "oct.", "nov.", "déc.",
+        "janv.",
+        "févr.",
+        "mars",
+        "avr.",
+        "mai",
+        "juin",
+        "juil.",
+        "août",
+        "sept.",
+        "oct.",
+        "nov.",
+        "déc.",
     ]
     since_label = (
         f"depuis {months_fr[first_date.month - 1]} {first_date.year}"
@@ -441,9 +453,8 @@ def _pool_standings_snapshot(
             pair[0].name,
         )
     )
-    is_provisional = (
-        not _is_season_finished(pool_season)
-        and bool(pstats and pstats.matches_total > 0 and pstats.matches_played < pstats.matches_total)
+    is_provisional = not _is_season_finished(pool_season) and bool(
+        pstats and pstats.matches_total > 0 and pstats.matches_played < pstats.matches_total
     )
     hi = highlight_ts_ids or set()
     out: list[dict[str, Any]] = []
@@ -514,9 +525,8 @@ def _pool_ranks_for_ids(session: Session, pool_ids: set[int]) -> dict[int, dict[
             )
         )
         ps = pstats_map.get(pid)
-        is_prov = (
-            not _is_season_finished(season_by_pool.get(pid))
-            and bool(ps and ps.matches_total > 0 and ps.matches_played < ps.matches_total)
+        is_prov = not _is_season_finished(season_by_pool.get(pid)) and bool(
+            ps and ps.matches_total > 0 and ps.matches_played < ps.matches_total
         )
         total_teams = len(items)
         pool_ranks: dict[int, dict[str, Any]] = {}
@@ -558,9 +568,7 @@ def _build_pool_evolution_and_format(
     }
 
     def _compute_step_series(steps: list[tuple[str, list[MatchModel]]]) -> dict[str, Any]:
-        acc: dict[int, dict[str, int]] = {
-            tid: {"pts": 0, "wins": 0, "sd": 0, "pd": 0} for tid in team_ids
-        }
+        acc: dict[int, dict[str, int]] = {tid: {"pts": 0, "wins": 0, "sd": 0, "pd": 0} for tid in team_ids}
         labels: list[str] = []
         pts_by_team: dict[int, list[int]] = {tid: [] for tid in team_ids}
         ranks_by_team: dict[int, list[int]] = {tid: [] for tid in team_ids}
@@ -709,11 +717,7 @@ def _build_pool_evolution_and_format(
         and m_count < expected_single_rr
         and repeat_pair_ratio < 0.25
     )
-    is_disjoint_round = (
-        max_team_matches == 1
-        and m_count >= 2
-        and (is_ko_hint or is_cup_div or 0 in journee_counts)
-    )
+    is_disjoint_round = max_team_matches == 1 and m_count >= 2 and (is_ko_hint or is_cup_div or 0 in journee_counts)
 
     if (m_count == 1 and n_teams <= 2) or (
         pool_division == Division.SUPERCOUPE and m_count <= 2 and max_pair_meetings <= 1
@@ -1024,9 +1028,7 @@ def get_player_detail(
             p_prov = pr["is_provisional"] if pr else False
             team_mj = int(tst.matches_played) if tst else max(int(pss.matches_listed), int(pss.matches_played))
             m_pres_pct = (
-                min(100.0, round(float(pss.matches_listed) / float(team_mj) * 100.0, 1))
-                if team_mj > 0
-                else None
+                min(100.0, round(float(pss.matches_listed) / float(team_mj) * 100.0, 1)) if team_mj > 0 else None
             )
             if p_rank is not None:
                 if pool.division == Division.SUPERCOUPE and not p_prov:
@@ -1115,7 +1117,9 @@ def get_player_detail(
     palmares_cdf: list[dict[str, Any]] = []
     tourney_cache: dict[tuple[int, int, str], dict[str, Any] | None] = {}
     for (scode, _skey), grp in cdf_palmares_groups.items():
-        first_pss, first_sea, first_ts, first_pool, first_club, first_cid, _cname, org_code, stitle, fmt_label, _sm = grp[0]
+        first_pss, first_sea, first_ts, first_pool, first_club, first_cid, _cname, org_code, stitle, fmt_label, _sm = (
+            grp[0]
+        )
         last_ts = grp[-1][2]
         last_pool = grp[-1][3]
         t_key = (first_sea.id, first_pool.organizer_id, stitle)
@@ -1162,9 +1166,7 @@ def get_player_detail(
 
         p_libero = sum(int(x[10].get("libero_matches", 0) or 0) for x in grp)
         cdf_team_mj = int(matched_cc["matches_played"]) if matched_cc else max(p_listed, p_played)
-        cdf_match_pres = (
-            min(100.0, round(float(p_listed) / float(cdf_team_mj) * 100.0, 1)) if cdf_team_mj > 0 else None
-        )
+        cdf_match_pres = min(100.0, round(float(p_listed) / float(cdf_team_mj) * 100.0, 1)) if cdf_team_mj > 0 else None
         is_sea_finished = _is_season_finished(first_sea)
         lvl_meta = get_level_meta(Division.COUPE_DE_FRANCE_JEUNES)
         palmares_cdf.append(
@@ -1269,9 +1271,18 @@ def get_player_detail(
         .where(PlayerMatchStatisticsModel.person_id == person_id)
         .options(
             selectinload(MatchModel.organizer),
-            selectinload(MatchModel.home_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
-            selectinload(MatchModel.away_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
-            selectinload(MatchModel.venue).options(SAFE_VENUE_LOAD).selectinload(VenueModel.address).options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.home_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.away_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.venue)
+            .options(SAFE_VENUE_LOAD)
+            .selectinload(VenueModel.address)
+            .options(SAFE_ADDRESS_LOAD),
             selectinload(MatchModel.sets),
         )
         .order_by(desc(MatchModel.scheduled_date), desc(MatchModel.id))
@@ -1489,9 +1500,7 @@ def get_player_detail(
         m_lat, m_lng, m_prec, m_city, m_venue_name = _match_venue_geo(m)
         set_scores = [f"{s.home_score}-{s.away_score}" for s in sorted(m.sets, key=lambda s: s.number)]
         org_code = m.organizer.code_ffvb if m.organizer else None
-        has_detailed_stats = bool(
-            m.has_fdme or pms.sets_played > 0 or lineup_known or pms.service_turns > 0
-        )
+        has_detailed_stats = bool(m.has_fdme or pms.sets_played > 0 or lineup_known or pms.service_turns > 0)
         matches_out.append(
             {
                 "match_id": m.id,
@@ -1717,9 +1726,7 @@ def get_player_detail(
             "pro": cm.get("pro"),
         }
 
-    role_est = session.scalar(
-        select(PlayerRoleEstimateModel).where(PlayerRoleEstimateModel.person_id == person_id)
-    )
+    role_est = session.scalar(select(PlayerRoleEstimateModel).where(PlayerRoleEstimateModel.person_id == person_id))
     match_ids_list = [int(item["match_id"]) for item in matches_out if item.get("match_id") is not None]
     match_role_map: dict[int, PlayerMatchRoleModel] = {}
     if match_ids_list:
@@ -1818,9 +1825,7 @@ def get_player_detail(
         if not has_vet:
             youth_cands = []
             for pss, sea, _ts, pool, _cl, _cid, comp_name, _oc, _tst in season_rows:
-                cutoff = infer_youth_max_age_cutoff(
-                    pool.category, pool.code, pool.name, comp_name or "", pool.division
-                )
+                cutoff = infer_youth_max_age_cutoff(pool.category, pool.code, pool.name, comp_name or "", pool.division)
                 if cutoff is not None:
                     youth_cands.append((pss, sea, pool, cutoff))
             if youth_cands:
@@ -1835,20 +1840,21 @@ def get_player_detail(
                     ).all()
                 )
                 excluded_mids = coach_mids | ref_mids
+                youth_pool_ids = sorted({pool.id for _pss, _sea, pool, _cutoff in youth_cands})
+                mids_by_pool: dict[int, list[int]] = defaultdict(list)
+                for pool_id_val, mid_val in session.execute(
+                    select(MatchModel.pool_id, MatchPlayerModel.match_id)
+                    .join(MatchModel, MatchPlayerModel.match_id == MatchModel.id)
+                    .where(
+                        MatchPlayerModel.person_id == person_id,
+                        MatchModel.pool_id.in_(youth_pool_ids),
+                    )
+                ):
+                    mids_by_pool[int(pool_id_val)].append(int(mid_val))
                 best_by: int | None = None
                 best_src: dict[str, Any] | None = None
                 for _pss, sea, pool, cutoff in youth_cands:
-                    cand_mids = list(
-                        session.scalars(
-                            select(MatchPlayerModel.match_id)
-                            .join(MatchModel, MatchPlayerModel.match_id == MatchModel.id)
-                            .where(
-                                MatchPlayerModel.person_id == person_id,
-                                MatchModel.pool_id == pool.id,
-                            )
-                        ).all()
-                    )
-                    valid_mids = [mid for mid in cand_mids if mid not in excluded_mids]
+                    valid_mids = [mid for mid in mids_by_pool.get(pool.id, ()) if mid not in excluded_mids]
                     if not valid_mids:
                         continue
                     cand_by = (sea.start_year + 1) - cutoff
@@ -1956,7 +1962,9 @@ def get_club_detail(
     available_categories: set[str] = set()
     available_divisions: set[str] = set()
     venue_ids: set[int] = set()
-    filtered_regular: list[tuple[TeamSeasonModel, TeamSeasonStatisticsModel | None, SeasonModel, PoolModel, CompetitionModel]] = []
+    filtered_regular: list[
+        tuple[TeamSeasonModel, TeamSeasonStatisticsModel | None, SeasonModel, PoolModel, CompetitionModel]
+    ] = []
     filtered_cdf: list[tuple[TeamSeasonModel, SeasonModel, PoolModel, CompetitionModel]] = []
     cdf_meta_by_key: dict[tuple[str, str], tuple[SeasonModel, PoolModel, CompetitionModel]] = {}
 
@@ -1992,9 +2000,7 @@ def get_club_detail(
         filtered_regular.append((ts, st, sea, pool, comp))
 
     cdf_summaries = (
-        compute_club_cdf_campaign_summaries(session, club_id=club_id, team_seasons=filtered_cdf)
-        if filtered_cdf
-        else {}
+        compute_club_cdf_campaign_summaries(session, club_id=club_id, team_seasons=filtered_cdf) if filtered_cdf else {}
     )
 
     teams_out: list[dict[str, Any]] = []
@@ -2046,7 +2052,8 @@ def get_club_detail(
         teams_out.append(t_item)
 
         if (
-            pool.division in (
+            pool.division
+            in (
                 Division.LOISIR,
                 Division.COUPE_DE_FRANCE_BEACH,
                 Division.COUPE_DE_FRANCE_ASSIS,
@@ -2161,7 +2168,9 @@ def get_club_detail(
             for gname in ("MASCULIN", "FEMININ", "MIXTE"):
                 raw_list = sb["_items"][bname][gname]
                 if bname == "cdf_jeunes":
-                    raw_list.sort(key=lambda t: (t[1], -t[0], t[3]["final_rank"] is None, t[3]["final_rank"] or 999, t[3]["name"]))
+                    raw_list.sort(
+                        key=lambda t: (t[1], -t[0], t[3]["final_rank"] is None, t[3]["final_rank"] or 999, t[3]["name"])
+                    )
                 elif bname == "jeunes":
                     raw_list.sort(key=lambda t: (-t[0], t[2], t[3]["name"]))
                 else:
@@ -2628,7 +2637,9 @@ def get_team_detail(
                 "max_service_run": entry["max_service_run"],
                 "avg_service_run": safe_div(entry["points_won_serving"], entry["service_turns"]),
                 "court_presence_pct": presence,
-                "court_time_minutes": round(entry["court_time_minutes"], 1) if entry["court_time_minutes"] > 0 else None,
+                "court_time_minutes": round(entry["court_time_minutes"], 1)
+                if entry["court_time_minutes"] > 0
+                else None,
                 "estimated_role": entry["estimated_role"],
                 "secondary_role": entry["secondary_role"],
                 "role_confidence": entry["role_confidence"],
@@ -2675,10 +2686,19 @@ def get_team_detail(
         select(MatchModel)
         .where(or_(MatchModel.home_team_id == team_season_id, MatchModel.away_team_id == team_season_id))
         .options(
-            selectinload(MatchModel.home_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
-            selectinload(MatchModel.away_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.home_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.away_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
             selectinload(MatchModel.sets),
-            selectinload(MatchModel.venue).options(SAFE_VENUE_LOAD).selectinload(VenueModel.address).options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.venue)
+            .options(SAFE_VENUE_LOAD)
+            .selectinload(VenueModel.address)
+            .options(SAFE_ADDRESS_LOAD),
         )
         .order_by(MatchModel.scheduled_date, MatchModel.journee, MatchModel.id)
     )
@@ -2825,9 +2845,7 @@ def get_team_detail(
                 "precision": hv_prec,
             }
 
-    pool_standings, pool_is_provisional = _pool_standings_snapshot(
-        session, ts.pool.id, highlight_ts_ids={ts.id}
-    )
+    pool_standings, pool_is_provisional = _pool_standings_snapshot(session, ts.pool.id, highlight_ts_ids={ts.id})
     my_pool_rank = next((s["rank"] for s in pool_standings if s["team_season_id"] == ts.id), None)
 
     is_youth_team = is_youth_category(ts.pool.category) or ts.pool.division in (
@@ -2950,7 +2968,9 @@ def get_team_detail(
     if cdf_campaign is not None:
         tournament_result_label = cdf_campaign.get("result_label")
         # Override season_stats & matches_out with consolidated CDF Jeunes campaign view when multi-tour
-        if len(roster_ts_ids) > 1 or cdf_campaign.get("matches_played", 0) > (season_stats["matches_played"] if season_stats else 0):
+        if len(roster_ts_ids) > 1 or cdf_campaign.get("matches_played", 0) > (
+            season_stats["matches_played"] if season_stats else 0
+        ):
             base_m = dict(season_stats or {})
             base_m.update(
                 {
@@ -3271,8 +3291,10 @@ def _build_set_events_payload(
             return
         in_pid = sub.get("player_in_id")
         p_obj = person_map.get(in_pid) if in_pid else None
-        pmeta = player_meta_by_pid.get(in_pid) if in_pid else player_meta_by_key.get(
-            (sub["side"], sub.get("player_in_jersey"))
+        pmeta = (
+            player_meta_by_pid.get(in_pid)
+            if in_pid
+            else player_meta_by_key.get((sub["side"], sub.get("player_in_jersey")))
         )
         lineup[target_pos] = {
             "position": int(target_pos) if target_pos.isdigit() else target_pos,
@@ -3421,9 +3443,7 @@ def _build_set_events_payload(
         is_sp_home = r.start_home >= sp_thresh and r.start_home > r.start_away
         is_sp_away = r.start_away >= sp_thresh and r.start_away > r.start_home
         is_sp = is_sp_home or is_sp_away
-        is_mp = (is_sp_home and h_sets_before + 1 >= sets_to_win) or (
-            is_sp_away and a_sets_before + 1 >= sets_to_win
-        )
+        is_mp = (is_sp_home and h_sets_before + 1 >= sets_to_win) or (is_sp_away and a_sets_before + 1 >= sets_to_win)
 
         lineup_before_home = _snapshot(cur_lineups["HOME"])
         lineup_before_away = _snapshot(cur_lineups["AWAY"])
@@ -3608,13 +3628,9 @@ def get_match_detail(session: Session, match_id: int) -> dict[str, Any] | None:
                     "person_id": pid,
                     "full_name": p_obj.full_name if p_obj else None,
                     "estimated_role": (
-                        mr_slot.estimated_role.value
-                        if mr_slot
-                        else (est_slot.primary_role.value if est_slot else None)
+                        mr_slot.estimated_role.value if mr_slot else (est_slot.primary_role.value if est_slot else None)
                     ),
-                    "role_confidence": (
-                        mr_slot.confidence if mr_slot else (est_slot.confidence if est_slot else None)
-                    ),
+                    "role_confidence": (mr_slot.confidence if mr_slot else (est_slot.confidence if est_slot else None)),
                 }
             formations_by_set.setdefault(mst.match_set_id, {})[mst.side.value] = pos_players
 
@@ -3874,9 +3890,7 @@ def get_match_detail(session: Session, match_id: int) -> dict[str, Any] | None:
         if mr_p is None:
             mr_p = mr_by_pid.get(p.person_id)
         est_p = career_role_by_pid.get(p.person_id)
-        eff_role = (
-            mr_p.estimated_role.value if mr_p else (est_p.primary_role.value if est_p else None)
-        )
+        eff_role = mr_p.estimated_role.value if mr_p else (est_p.primary_role.value if est_p else None)
         eff_sec = (
             mr_p.secondary_role.value
             if (mr_p and mr_p.secondary_role)
@@ -3884,9 +3898,7 @@ def get_match_detail(session: Session, match_id: int) -> dict[str, Any] | None:
         )
         eff_conf = mr_p.confidence if mr_p else (est_p.confidence if est_p else None)
         eff_scores: dict[str, Any] = (
-            dict(mr_p.role_scores or {})
-            if mr_p
-            else (dict(est_p.role_scores or {}) if est_p else {})
+            dict(mr_p.role_scores or {}) if mr_p else (dict(est_p.role_scores or {}) if est_p else {})
         )
         ev_details: dict[str, Any] = dict(mr_p.evidence_details or {}) if (mr_p and mr_p.evidence_details) else {}
 
@@ -3903,9 +3915,7 @@ def get_match_detail(session: Session, match_id: int) -> dict[str, Any] | None:
             sb["conf_sum"] += float(eff_conf)
             sb["conf_cnt"] += 1
 
-        ev_signals: list[dict[str, Any]] = [
-            s for s in (ev_details.get("signals") or []) if isinstance(s, dict)
-        ]
+        ev_signals: list[dict[str, Any]] = [s for s in (ev_details.get("signals") or []) if isinstance(s, dict)]
         for sig in ev_signals:
             scode = str(sig.get("code") or "other")
             if scode not in sb["signals_map"]:
@@ -3922,9 +3932,7 @@ def get_match_detail(session: Session, match_id: int) -> dict[str, Any] | None:
             s_acc["max_weight"] = max(s_acc["max_weight"], w_val)
             s_acc["total_weight"] = round(s_acc["total_weight"] + w_val, 3)
 
-        ev_channels: dict[str, Any] = (
-            ev_details.get("channels") if isinstance(ev_details.get("channels"), dict) else {}
-        )
+        ev_channels: dict[str, Any] = ev_details.get("channels") if isinstance(ev_details.get("channels"), dict) else {}
         for ch_key, ch_info in ev_channels.items():
             if not isinstance(ch_info, dict):
                 continue
@@ -4207,9 +4215,7 @@ def get_player_match_detail(session: Session, match_id: int, person_id: int) -> 
             PlayerMatchRoleModel.person_id == person_id,
         )
     )
-    career_est = session.scalar(
-        select(PlayerRoleEstimateModel).where(PlayerRoleEstimateModel.person_id == person_id)
-    )
+    career_est = session.scalar(select(PlayerRoleEstimateModel).where(PlayerRoleEstimateModel.person_id == person_id))
 
     ordered_sets = sorted(match.sets, key=lambda s: s.number)
     set_ids = [s.id for s in ordered_sets]
@@ -4443,9 +4449,7 @@ def get_player_match_detail(session: Session, match_id: int, person_id: int) -> 
             else None
         )
         played_set = (
-            starting_pos is not None
-            or any(s["direction"] == "IN" for s in set_subs_player)
-            or set_turns_count > 0
+            starting_pos is not None or any(s["direction"] == "IN" for s in set_subs_player) or set_turns_count > 0
         )
 
         set_presence.append(
@@ -4498,9 +4502,7 @@ def get_player_match_detail(session: Session, match_id: int, person_id: int) -> 
                 "points_lost": p_lost,
                 "point_diff": p_won - p_lost,
                 "win_pct": safe_pct(p_won, r_played),
-                "win_loss_ratio": (
-                    round(p_won / p_lost, 2) if p_lost > 0 else (float(p_won) if p_won > 0 else None)
-                ),
+                "win_loss_ratio": (round(p_won / p_lost, 2) if p_lost > 0 else (float(p_won) if p_won > 0 else None)),
                 "service_turns": pa["service_turns"],
                 "serves_attempted": srv_att,
                 "break_points": bp,
@@ -4609,9 +4611,7 @@ def get_player_match_detail(session: Session, match_id: int, person_id: int) -> 
             "is_captain": mp.is_captain,
             "is_libero": mp.is_libero,
             "estimated_role": (
-                mr_row.estimated_role.value
-                if mr_row
-                else (career_est.primary_role.value if career_est else None)
+                mr_row.estimated_role.value if mr_row else (career_est.primary_role.value if career_est else None)
             ),
             "secondary_role": (
                 mr_row.secondary_role.value
@@ -4621,9 +4621,7 @@ def get_player_match_detail(session: Session, match_id: int, person_id: int) -> 
             "role_confidence": mr_row.confidence if mr_row else (career_est.confidence if career_est else None),
             "role_evidence": mr_row.evidence_source if mr_row else ("career_fallback" if career_est else None),
             "role_scores": (
-                dict(mr_row.role_scores or {})
-                if mr_row
-                else (dict(career_est.role_scores or {}) if career_est else {})
+                dict(mr_row.role_scores or {}) if mr_row else (dict(career_est.role_scores or {}) if career_est else {})
             ),
             "role_evidence_details": (
                 dict(mr_row.evidence_details or {}) if (mr_row and mr_row.evidence_details) else {}
@@ -4867,16 +4865,13 @@ def get_pool_detail(
         for sp, sps in session.execute(sib_stmt).all()
     ]
 
-    is_provisional = (
-        not _is_season_finished(pool.season)
-        and bool(pstats and pstats.matches_total > 0 and pstats.matches_played < pstats.matches_total)
+    is_provisional = not _is_season_finished(pool.season) and bool(
+        pstats and pstats.matches_total > 0 and pstats.matches_played < pstats.matches_total
     )
     pm = as_dict(pstats.metrics) if pstats else {}
     s_win, p_set, tb_pts, match_format_label = _resolve_pool_match_format(pool, org_code)
     tour_breakdown = (
-        build_multi_tour_pool_breakdown(pool, all_pool_matches)
-        if _is_cdf_jeunes_pool(pool, org_code)
-        else None
+        build_multi_tour_pool_breakdown(pool, all_pool_matches) if _is_cdf_jeunes_pool(pool, org_code) else None
     )
     single_match_payload = (
         _build_single_match_payload(all_pool_matches[0])
@@ -5034,9 +5029,9 @@ def get_competition_detail(session: Session, competition_id: int) -> dict[str, A
                 .where(TeamSeasonModel.pool_id.in_(pool_ids))
             ).all()
         )
-        by_p: dict[
-            int, list[tuple[TeamSeasonModel, TeamSeasonStatisticsModel | None, ClubModel | None]]
-        ] = defaultdict(list)
+        by_p: dict[int, list[tuple[TeamSeasonModel, TeamSeasonStatisticsModel | None, ClubModel | None]]] = defaultdict(
+            list
+        )
         for ts, st, club in ts_rows:
             by_p[ts.pool_id].append((ts, st, club))
         for pid, items in by_p.items():
@@ -5119,10 +5114,7 @@ def get_competition_detail(session: Session, competition_id: int) -> dict[str, A
 
     # Structured CDF Jeunes / Challenge / Volleyades tournament view
     is_cdf_series = bool(
-        series_key
-        and series_title
-        and pools_rows
-        and any(_is_cdf_jeunes_pool(p, org_code) for p, _ in pools_rows)
+        series_key and series_title and pools_rows and any(_is_cdf_jeunes_pool(p, org_code) for p, _ in pools_rows)
     )
     cdf_tournament: dict[str, Any] | None = None
     if is_cdf_series and series_title:
@@ -5138,7 +5130,8 @@ def get_competition_detail(session: Session, competition_id: int) -> dict[str, A
     # Single-match competition hero payload (e.g. Supercoupe)
     single_match_payload: dict[str, Any] | None = None
     if len(pools_rows) == 1 and (
-        pools_rows[0][0].division == Division.SUPERCOUPE or (agg_total <= 1 and len(standings_by_pool.get(pools_rows[0][0].id, [])) == 2)
+        pools_rows[0][0].division == Division.SUPERCOUPE
+        or (agg_total <= 1 and len(standings_by_pool.get(pools_rows[0][0].id, [])) == 2)
     ):
         sm_obj = session.scalar(
             select(MatchModel)
@@ -5276,9 +5269,18 @@ def get_coach_detail(session: Session, person_id: int, *, season: str | None = N
         .where(MatchCoachModel.person_id == person_id)
         .options(
             selectinload(MatchModel.organizer),
-            selectinload(MatchModel.home_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
-            selectinload(MatchModel.away_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
-            selectinload(MatchModel.venue).options(SAFE_VENUE_LOAD).selectinload(VenueModel.address).options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.home_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.away_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.venue)
+            .options(SAFE_VENUE_LOAD)
+            .selectinload(VenueModel.address)
+            .options(SAFE_ADDRESS_LOAD),
             selectinload(MatchModel.sets),
         )
         .order_by(desc(MatchModel.scheduled_date), desc(MatchModel.id))
@@ -5343,9 +5345,7 @@ def get_coach_detail(session: Session, person_id: int, *, season: str | None = N
 
     seniority_payload = _compute_seniority(match_dates, career_season_pairs)
     league_divs = _league_divisions_for_organizers(session, organizer_ids)
-    level_summary = _build_level_summary(
-        career_season_divs, chart_divs, league_divs=league_divs, active_season=season
-    )
+    level_summary = _build_level_summary(career_season_divs, chart_divs, league_divs=league_divs, active_season=season)
 
     return {
         "person": {
@@ -5441,9 +5441,18 @@ def get_referee_detail(session: Session, person_id: int, *, season: str | None =
         .where(MatchRefereeModel.person_id == person_id)
         .options(
             selectinload(MatchModel.organizer),
-            selectinload(MatchModel.home_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
-            selectinload(MatchModel.away_team).selectinload(TeamSeasonModel.club).selectinload(ClubModel.address).options(SAFE_ADDRESS_LOAD),
-            selectinload(MatchModel.venue).options(SAFE_VENUE_LOAD).selectinload(VenueModel.address).options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.home_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.away_team)
+            .selectinload(TeamSeasonModel.club)
+            .selectinload(ClubModel.address)
+            .options(SAFE_ADDRESS_LOAD),
+            selectinload(MatchModel.venue)
+            .options(SAFE_VENUE_LOAD)
+            .selectinload(VenueModel.address)
+            .options(SAFE_ADDRESS_LOAD),
             selectinload(MatchModel.sets),
         )
         .order_by(desc(MatchModel.scheduled_date), desc(MatchModel.id))
@@ -5504,9 +5513,7 @@ def get_referee_detail(session: Session, person_id: int, *, season: str | None =
 
     seniority_payload = _compute_seniority(match_dates, career_season_pairs)
     league_divs = _league_divisions_for_organizers(session, organizer_ids)
-    level_summary = _build_level_summary(
-        career_season_divs, chart_divs, league_divs=league_divs, active_season=season
-    )
+    level_summary = _build_level_summary(career_season_divs, chart_divs, league_divs=league_divs, active_season=season)
 
     return {
         "person": {

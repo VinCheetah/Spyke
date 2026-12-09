@@ -50,9 +50,7 @@ class AdressierImporter(BaseImporter[TeamRecord, TeamModel]):
         pools_by_key: dict[tuple[str, int], list[str]] = {}
         for comp in competitions:
             key = (comp.entity_code, comp.season_start)
-            pools_by_key.setdefault(key, []).extend(
-                pool.code for pool in comp.pools if pool.code is not None
-            )
+            pools_by_key.setdefault(key, []).extend(pool.code for pool in comp.pools if pool.code is not None)
 
         tasks: list[DocumentTask] = []
         for season in seasons:
@@ -61,8 +59,7 @@ class AdressierImporter(BaseImporter[TeamRecord, TeamModel]):
                 pool_codes = pools_by_key.get((entity.code_ffvb, season.start_year), [])
                 if not pool_codes:
                     if not any(
-                        c.entity_code == entity.code_ffvb and c.season_start == season.start_year
-                        for c in competitions
+                        c.entity_code == entity.code_ffvb and c.season_start == season.start_year for c in competitions
                     ):
                         logger.warning(
                             "No competition found for entity %s and season %s. Skipping.",
@@ -110,16 +107,21 @@ class AdressierImporter(BaseImporter[TeamRecord, TeamModel]):
         on_progress: Callable[[DocumentDownloadResult], None] | None = None,
         on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
         downloader: BulkDocumentDownloader | None = None,
+        tasks: list[DocumentTask] | None = None,
     ) -> list[TeamRecord]:
         """Fetch and parse FFVB addressiers concurrently across entities and seasons."""
-        tasks = self.build_tasks(
-            entities,
-            competitions,
-            seasons,
-            endpoint=self.client.endpoints.clubs_adressier,
-            timeout=settings.ffvb_export_timeout,
+        resolved_tasks = (
+            tasks
+            if tasks is not None
+            else self.build_tasks(
+                entities,
+                competitions,
+                seasons,
+                endpoint=self.client.endpoints.clubs_adressier,
+                timeout=settings.ffvb_export_timeout,
+            )
         )
-        if not tasks:
+        if not resolved_tasks:
             self.last_summary = None
             return []
 
@@ -150,7 +152,7 @@ class AdressierImporter(BaseImporter[TeamRecord, TeamModel]):
                 on_progress(res)
 
         summary = await active_downloader.download(
-            tasks,
+            resolved_tasks,
             validator=_validate_addressier_csv,
             on_document=handle_document,
             on_telemetry=on_telemetry,
@@ -172,6 +174,7 @@ class AdressierImporter(BaseImporter[TeamRecord, TeamModel]):
         on_progress: Callable[[DocumentDownloadResult], None] | None = None,
         on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
         downloader: BulkDocumentDownloader | None = None,
+        tasks: list[DocumentTask] | None = None,
     ) -> list[TeamRecord]:
         """Synchronous wrapper around ``get_adressiers_async``."""
         return run_async(
@@ -186,6 +189,7 @@ class AdressierImporter(BaseImporter[TeamRecord, TeamModel]):
                 on_progress=on_progress,
                 on_telemetry=on_telemetry,
                 downloader=downloader,
+                tasks=tasks,
             )
         )
 

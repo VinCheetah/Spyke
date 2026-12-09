@@ -153,6 +153,7 @@ def test_entities_clubs_competitions_and_adressier_bulk_pipeline(tmp_path: Path)
             archive_mode=ArchiveMode.USE,
         ) as client,
     ):
+
         def make_dl(retries: int = 1) -> BulkDocumentDownloader:
             return BulkDocumentDownloader(
                 DocumentBatchConfig(

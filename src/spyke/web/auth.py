@@ -239,6 +239,7 @@ def create_auth_router() -> APIRouter:
     @router.post("/api/auth/change-password")
     def api_auth_change_password(
         payload: ChangePasswordPayload,
+        request: Request,
         user: CurrentUser,
         session: DbSession,
     ) -> dict[str, Any]:
@@ -248,6 +249,7 @@ def create_auth_router() -> APIRouter:
                 user,
                 current_password=payload.current_password,
                 new_password=payload.new_password,
+                keep_session_token=_extract_session_token(request),
             )
         except AuthenticationError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -266,6 +268,7 @@ def create_auth_router() -> APIRouter:
         return {"ok": True}
 
     # ── OAuth2 / OIDC (Google / Gmail, Microsoft) ─────────────────────────────
+    oauth_cookie_name = f"{settings.session_cookie_name}_oauth"
 
     @router.get("/api/auth/oauth/{provider}/login")
     def api_oauth_login(
@@ -273,6 +276,8 @@ def create_auth_router() -> APIRouter:
         request: Request,
         next: str = "/following",
     ) -> RedirectResponse:
+        from spyke.application.accounts.security import sign_oauth_state
+
         if not is_oauth_provider_enabled(provider):
             raise HTTPException(
                 status_code=503,
@@ -283,14 +288,26 @@ def create_auth_router() -> APIRouter:
             )
         redirect_uri = f"{_resolve_base_url(request)}/api/auth/oauth/{provider.lower()}/callback"
         try:
-            auth_url, _state = build_oauth_authorize_url(
+            auth_url, state, verifier = build_oauth_authorize_url(
                 provider,
                 redirect_uri=redirect_uri,
                 next_path=next,
             )
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return RedirectResponse(url=auth_url, status_code=302)
+        resp = RedirectResponse(url=auth_url, status_code=302)
+        is_secure = settings.session_cookie_secure or request.url.scheme == "https"
+        cookie_val = sign_oauth_state({"state": state, "verifier": verifier}, settings.secret_key)
+        resp.set_cookie(
+            key=oauth_cookie_name,
+            value=cookie_val,
+            max_age=600,
+            httponly=True,
+            samesite="lax",
+            secure=is_secure,
+            path="/api/auth/oauth",
+        )
+        return resp
 
     @router.get("/api/auth/oauth/{provider}/callback")
     def api_oauth_callback(
@@ -301,13 +318,32 @@ def create_auth_router() -> APIRouter:
         state: str | None = None,
         error: str | None = None,
     ) -> RedirectResponse:
+        import hmac
+
+        from spyke.application.accounts.security import verify_oauth_state
+
+        def _err_redirect(msg: str) -> RedirectResponse:
+            r = RedirectResponse(url=f"/following?oauth_error={quote(msg)}", status_code=302)
+            r.delete_cookie(key=oauth_cookie_name, path="/api/auth/oauth")
+            return r
+
         if error:
-            return RedirectResponse(url=f"/following?oauth_error={quote(error)}", status_code=302)
+            return _err_redirect("Authentification OAuth annulée ou refusée.")
         if not code or not state:
-            return RedirectResponse(
-                url=f"/following?oauth_error={quote('Paramètres OAuth manquants.')}",
-                status_code=302,
-            )
+            return _err_redirect("Paramètres OAuth manquants.")
+
+        raw_cookie = request.cookies.get(oauth_cookie_name)
+        if not raw_cookie:
+            return _err_redirect("Session OAuth expirée ou invalide. Veuillez réessayer.")
+        try:
+            cookie_payload = verify_oauth_state(raw_cookie, settings.secret_key, max_age_s=600)
+        except ValueError as exc:
+            return _err_redirect(str(exc))
+        expected_state = str(cookie_payload.get("state") or "")
+        if not expected_state or not hmac.compare_digest(expected_state, state):
+            return _err_redirect("État OAuth invalide (protection CSRF).")
+        code_verifier = str(cookie_payload.get("verifier") or "") or None
+
         redirect_uri = f"{_resolve_base_url(request)}/api/auth/oauth/{provider.lower()}/callback"
         try:
             info, next_path = exchange_oauth_callback(
@@ -315,18 +351,19 @@ def create_auth_router() -> APIRouter:
                 code=code,
                 state=state,
                 redirect_uri=redirect_uri,
+                code_verifier=code_verifier,
             )
             _user, session_token = AccountService(session).authenticate_oauth(
                 info,
                 user_agent=request.headers.get("User-Agent"),
             )
-        except Exception as exc:
-            return RedirectResponse(
-                url=f"/following?oauth_error={quote(str(exc))}",
-                status_code=302,
-            )
+        except (AccountError, ValueError, RuntimeError) as exc:
+            return _err_redirect(str(exc))
+        except Exception:
+            return _err_redirect("Erreur interne lors de l'authentification OAuth.")
 
         resp = RedirectResponse(url=next_path or "/following", status_code=302)
+        resp.delete_cookie(key=oauth_cookie_name, path="/api/auth/oauth")
         _set_session_cookie(resp, session_token, request)
         return resp
 

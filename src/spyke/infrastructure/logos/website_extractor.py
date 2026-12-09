@@ -228,13 +228,13 @@ def normalize_club_website(raw: str | None) -> str | None:
     text = (raw or "").strip()
     if not text or " " in text:
         return None
-    low = text.lower()
-    if any(s in low for s in _SOCIAL_HOSTS):
-        return None
     if not text.startswith(("http://", "https://")):
         text = "https://" + text
     parsed = urlparse(text)
     if not parsed.netloc or "." not in parsed.netloc:
+        return None
+    host = parsed.netloc.lower().split(":")[0].strip(".")
+    if any(host == s or host.endswith(f".{s}") for s in _SOCIAL_HOSTS):
         return None
     return parsed._replace(netloc=parsed.netloc.lower()).geturl()
 

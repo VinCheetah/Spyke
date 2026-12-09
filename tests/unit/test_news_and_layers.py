@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from typer.testing import CliRunner
 
-from spyke.application.database.facets import DatabaseFacetManager
+from spyke.application.database.layers import DatabaseLayerManager, upsert_layer_state
 from spyke.application.database.precompute import PrecomputeService
 from spyke.application.news.registry import NEWS_CRITERIA_REGISTRY, get_criteria_registry_summary
 from spyke.application.news.service import NewsGenerationService, get_active_news
@@ -24,7 +24,7 @@ from spyke.infrastructure.database.models.models import (
     AddressModel,
     ClubModel,
     CompetitionModel,
-    DatabaseFacetStateModel,
+    DatabaseLayerStateModel,
     EntityModel,
     MatchModel,
     MatchPlayerModel,
@@ -351,16 +351,17 @@ def test_precompute_service_facets_and_web_endpoints() -> None:
         assert pre.get_cached("home:default") is not None
         assert pre.get_cached("filters:default") is not None
 
-        facets = DatabaseFacetManager(session).get_all_facets()
-        assert len(facets["facets"]) == 6
-        assert set(facets["by_key"].keys()) == {"data", "global_stats", "geocoding", "logos", "news", "player_roles"}
-        assert facets["by_key"]["global_stats"]["metrics"]["precomputed_snapshots_valid"] == 7
+        layers = DatabaseLayerManager(session).get_all_layers()
+        assert len(layers["layers"]) == 6
+        assert set(layers["by_key"].keys()) == {"data", "global_stats", "geocoding", "logos", "news", "player_roles"}
+        assert layers["by_key"]["global_stats"]["metrics"]["precomputed_snapshots_valid"] == 7
+        assert layers["summary"]["total_layers"] == 6
 
         cleared = pre.invalidate_all()
         session.commit()
         assert cleared == 7
         assert pre.get_cached("home:default") is None
-        st = session.scalar(select(DatabaseFacetStateModel).where(DatabaseFacetStateModel.facet == "global_analytics"))
+        st = session.scalar(select(DatabaseLayerStateModel).where(DatabaseLayerStateModel.layer == "global_analytics"))
         assert st is not None
         assert st.status == "STALE"
 
@@ -387,9 +388,9 @@ def test_precompute_service_facets_and_web_endpoints() -> None:
     assert crit_res.status_code == 200
     assert crit_res.json()["count"] == len(NEWS_CRITERIA_REGISTRY)
 
-    facets_res = client.get("/api/db/facets")
-    assert facets_res.status_code == 200
-    assert len(facets_res.json()["facets"]) == 6
+    layers_res = client.get("/api/db/layers")
+    assert layers_res.status_code == 200
+    assert len(layers_res.json()["layers"]) == 6
 
     players_res = client.get("/api/players", params={"role": "PASSEUR"})
     assert players_res.status_code == 200
@@ -404,8 +405,8 @@ def test_precompute_service_facets_and_web_endpoints() -> None:
     assert spa_db.status_code == 200
 
 
-def test_cli_db_facets_precompute_news_roles_refresh(tmp_path: Path) -> None:
-    """New ``spyke db`` subcommands return valid JSON reports."""
+def test_cli_db_layers_precompute_news_roles_refresh(tmp_path: Path) -> None:
+    """``spyke db`` layer & refresh subcommands return valid JSON reports, smart-skip fresh layers, and honor --only."""
     db_file = tmp_path / "cli_test.db"
     url = f"sqlite:///{db_file}"
     engine = create_engine(url)
@@ -420,28 +421,74 @@ def test_cli_db_facets_precompute_news_roles_refresh(tmp_path: Path) -> None:
     assert res_crit.exit_code == 0, res_crit.output
     assert len(json.loads(res_crit.output)) >= 12
 
-    res_refresh = runner.invoke(cli_app, ["db", "--url", url, "refresh", "--json"])
+    res_refresh = runner.invoke(cli_app, ["db", "--url", url, "refresh", "--skip-ingest", "--offline", "--json"])
     assert res_refresh.exit_code == 0, res_refresh.output
     refresh_data = json.loads(res_refresh.output)
+    assert list(refresh_data.keys()) == ["statistics", "player_roles", "news", "precompute"]
     assert refresh_data["precompute"]["snapshots_written"] == 7
     assert refresh_data["news"]["items_selected"] > 0
     assert refresh_data["player_roles"]["players_estimated"] > 0
 
-    res_facets = runner.invoke(cli_app, ["db", "--url", url, "facets", "--json"])
-    assert res_facets.exit_code == 0, res_facets.output
-    facets_data = json.loads(res_facets.output)
-    assert set(facets_data["by_key"].keys()) == {"data", "global_stats", "geocoding", "logos", "news", "player_roles"}
+    # Second run without --force should smart-skip all already-fresh layers
+    res_skip = runner.invoke(cli_app, ["db", "--url", url, "refresh", "--skip-ingest", "--offline", "--json"])
+    assert res_skip.exit_code == 0, res_skip.output
+    skip_data = json.loads(res_skip.output)
+    assert skip_data["statistics"]["status"] == "SKIPPED"
+    assert skip_data["player_roles"]["status"] == "SKIPPED"
+    assert skip_data["news"]["status"] == "SKIPPED"
+    assert skip_data["precompute"]["status"] == "SKIPPED"
 
-    res_facets_det = runner.invoke(cli_app, ["db", "--url", url, "facets", "--details"])
-    assert res_facets_det.exit_code == 0, res_facets_det.output
-    assert "Détail des temps par sous-étape" in res_facets_det.output
-    assert "global_stats" in res_facets_det.output
+    # --only with --force recomputes just the selected steps in dependency order
+    res_only = runner.invoke(cli_app, ["db", "--url", url, "refresh", "--only", "precompute,news", "--force", "--json"])
+    assert res_only.exit_code == 0, res_only.output
+    only_data = json.loads(res_only.output)
+    assert list(only_data.keys()) == ["news", "precompute"]
+    assert only_data["news"]["status"] == "DONE"
+    assert only_data["precompute"]["status"] == "DONE"
 
-    res_refresh_pretty = runner.invoke(cli_app, ["db", "--url", url, "refresh"])
+    res_layers = runner.invoke(cli_app, ["db", "--url", url, "layers", "--json"])
+    assert res_layers.exit_code == 0, res_layers.output
+    layers_data = json.loads(res_layers.output)
+    assert set(layers_data["by_key"].keys()) == {"data", "global_stats", "geocoding", "logos", "news", "player_roles"}
+    assert layers_data["by_key"]["global_stats"]["status"] == "READY"
+
+    res_layers_det = runner.invoke(cli_app, ["db", "--url", url, "layers", "--details"])
+    assert res_layers_det.exit_code == 0, res_layers_det.output
+    assert "Détail des temps par sous-étape" in res_layers_det.output
+    assert "global_stats" in res_layers_det.output
+    assert res_layers_det.output.count("home:default") == 1
+
+    res_refresh_pretty = runner.invoke(cli_app, ["db", "--url", url, "refresh", "--skip-ingest", "--offline"])
     assert res_refresh_pretty.exit_code == 0, res_refresh_pretty.output
-    assert "Actualisation analytique" in res_refresh_pretty.output
+    assert "Actualisation complète terminée" in res_refresh_pretty.output
 
     res_stats = runner.invoke(cli_app, ["stats", "--url", url, "compute", "--precompute"])
     assert res_stats.exit_code == 0, res_stats.output
     assert "Statistiques calculées" in res_stats.output
     assert "Temps par sous-étape" in res_stats.output
+
+
+def test_layer_staleness_detection(tmp_path: Path) -> None:
+    """``DatabaseLayerManager`` detects cross-layer staleness when ingestion is newer than stats."""
+    from datetime import UTC, datetime, timedelta
+
+    db_file = tmp_path / "layer_staleness.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    init_database(engine)
+
+    with Session(engine) as session:
+        _seed_rich_recent_world(session)
+        now = datetime.now(UTC)
+        upsert_layer_state(session, layer="ingestion", status="READY", last_run_at=now)
+        upsert_layer_state(
+            session,
+            layer="statistics",
+            status="READY",
+            last_run_at=now - timedelta(minutes=10),
+        )
+        session.commit()
+
+        payload = DatabaseLayerManager(session).get_all_layers()
+        assert payload["by_key"]["global_stats"]["status"] == "STALE"
+        assert payload["by_key"]["global_stats"]["stale_reason"] is not None
+    engine.dispose()

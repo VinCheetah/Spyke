@@ -1514,9 +1514,9 @@ export async function renderPlayerDetailView(root, id, query) {
                       .sort((a, b) => Number(b[1]) - Number(a[1]))
                       .map(
                         ([rk, val]) => `
-                      <div class="facet-prob-row">
+                      <div class="layer-prob-row">
                         <span style="min-width:160px;font-size:12.5px;font-weight:600">${esc(roleLabel(rk))}</span>
-                        <div class="facet-bar-track"><div class="facet-bar-fill" style="width:${Math.min(100, Math.round(Number(val) * 100))}%"></div></div>
+                        <div class="layer-bar-track"><div class="layer-bar-fill" style="width:${Math.min(100, Math.round(Number(val) * 100))}%"></div></div>
                         <span class="mono" style="width:46px;text-align:right;font-size:12px">${Math.round(Number(val) * 100)}%</span>
                       </div>`
                       )

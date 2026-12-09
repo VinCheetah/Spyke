@@ -66,7 +66,7 @@ def test_stream_tokenization_unescapes_and_filters_static_noise() -> None:
         # Left margin of Set 5 (77..105, 243..275) must NOT be treated as static noise
         (90.0, 260.0, b"12"),
         # Real dynamic text with FPDF escapes + octal e-acute (\351 = 0xE9 in cp1252)
-        (120.0, 560.0, br"P1A - R\351gionale \(Test\) \\ 2026"),
+        (120.0, 560.0, rb"P1A - R\351gionale \(Test\) \\ 2026"),
     ]
     doc = pymupdf.open(stream=_make_fpdf_stream_pdf(ops), filetype="pdf")
     try:

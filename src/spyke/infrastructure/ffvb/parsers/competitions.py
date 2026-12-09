@@ -49,7 +49,8 @@ class CompetitionParser(HttpDocumentParser[CompetitionRecord]):
                         CompetitionRecord(name="Unknown", entity_code=entity_code, season_start=season.start_year)
                     )
                     logger.warning(
-                        f"Competition found without a previous competition to attach to: {name} in {entity_code} for season {season.start_year}. Skipping this competition."
+                        f"Competition found without a previous competition to attach to: "
+                        f"{name} in {entity_code} for season {season.start_year}. Skipping this competition."
                     )
                     continue
                 competitions[-1].pools.append(PouleRecord(name=name, code=code, tour=tour, division=division))

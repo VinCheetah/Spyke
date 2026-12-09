@@ -136,13 +136,12 @@ class CalendarParser(HttpDocumentParser[MatchRecord]):
 
     def parse(self, document: HttpDocument, entity_code: str, season: Season) -> list[MatchRecord]:
         try:
+            content = document.body.decode("utf-8-sig")
+        except UnicodeDecodeError:
             content = document.body.decode("latin-1")
-        except (UnicodeDecodeError, AttributeError):
-            try:
-                content = document.body.decode("utf-8")
-            except Exception:
-                logger.error("Impossible de décoder l'export pour %s", entity_code)
-                return []
+        except Exception:
+            logger.error("Impossible de décoder l'export pour %s", entity_code)
+            return []
 
         if not content.strip():
             logger.warning("Export vide pour %s (saison %s)", entity_code, season)

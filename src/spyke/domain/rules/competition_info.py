@@ -20,9 +20,7 @@ from spyke.domain.entities.organisation import Entity
 from spyke.domain.enums import Category, Division, Echelon, Gender, PlayFormat, PlayVariant
 from spyke.domain.rules.categorisation import is_youth_category, normalize_text_upper
 
-_RE_LOISIR = re.compile(
-    r"\b(?:LOISIRS?|COMPET\s*['’]?\s*(?:LIB(?:RE)?|FUN|MOUV)['’]?|DETENTE|CORPO)\b"
-)
+_RE_LOISIR = re.compile(r"\b(?:LOISIRS?|COMPET\s*['’]?\s*(?:LIB(?:RE)?|FUN|MOUV)['’]?|DETENTE|CORPO)\b")
 _RE_EXPLICIT_FORMAT = re.compile(r"(?:^|[^0-9])([2346])\s*(?:[xX*/vV]|CONTRE)\s*\1\b")
 
 
@@ -182,9 +180,7 @@ def determine_category(
             ):
                 return text_cat
             # En Compet'Lib / Loisir ou coupes explicitement "SENIORS", la FDME indique parfois M21 par défaut.
-            if parsed_raw == Category.M21 and (
-                text_cat == Category.SENIOR or (is_loisir_ctx and text_cat is None)
-            ):
+            if parsed_raw == Category.M21 and (text_cat == Category.SENIOR or (is_loisir_ctx and text_cat is None)):
                 return Category.SENIOR
             return parsed_raw
 
@@ -240,30 +236,34 @@ def default_match_format(
     if division == Division.LOISIR and echelon == Echelon.NATIONAL:
         return explicit_sets or 2, explicit_pts or 25, 15
 
-    if division in {
-        Division.PRO_A,
-        Division.PRO_B,
-        Division.SUPERCOUPE,
-        Division.ELITE,
-        Division.ELITE_AVENIR,
-        Division.NATIONALE_1,
-        Division.NATIONALE_2,
-        Division.NATIONALE_3,
-        Division.NATIONALE,
-        Division.COUPE_DE_FRANCE,
-        Division.PRE_NATIONALE,
-        Division.REGIONALE_1,
-        Division.REGIONALE_2,
-        Division.REGIONALE_3,
-        Division.REGIONALE_4,
-        Division.REGIONALE,
-        Division.PRE_REGIONALE,
-        Division.DEPARTEMENTALE_1,
-        Division.DEPARTEMENTALE_2,
-        Division.DEPARTEMENTALE_3,
-        Division.DEPARTEMENTALE_4,
-        Division.DEPARTEMENTALE,
-    } or category == Category.SENIOR:
+    if (
+        division
+        in {
+            Division.PRO_A,
+            Division.PRO_B,
+            Division.SUPERCOUPE,
+            Division.ELITE,
+            Division.ELITE_AVENIR,
+            Division.NATIONALE_1,
+            Division.NATIONALE_2,
+            Division.NATIONALE_3,
+            Division.NATIONALE,
+            Division.COUPE_DE_FRANCE,
+            Division.PRE_NATIONALE,
+            Division.REGIONALE_1,
+            Division.REGIONALE_2,
+            Division.REGIONALE_3,
+            Division.REGIONALE_4,
+            Division.REGIONALE,
+            Division.PRE_REGIONALE,
+            Division.DEPARTEMENTALE_1,
+            Division.DEPARTEMENTALE_2,
+            Division.DEPARTEMENTALE_3,
+            Division.DEPARTEMENTALE_4,
+            Division.DEPARTEMENTALE,
+        }
+        or category == Category.SENIOR
+    ):
         return explicit_sets or 3, explicit_pts or 25, 15
 
     if category == Category.M11:
@@ -518,28 +518,18 @@ def determine_competition_info(
             r"\b(VOLSTAR|SPIKELIGUE|MARMARA|SAFORELLE|POWER\s*6|PRO\s*[AB]|LIGUE\s*[AB])\b",
             clean_text,
         ):
-            if (
-                re.search(
-                    r"\b(PRO\s*B|LIGUE\s*B|LBM|LBF|VOLSTAR\s+(?:MASCULINE|FEMININE)\s+2|D2[MF]?|2EME\s+DIVISION)\b",
-                    clean_text,
-                )
-                or code_up in {"LBM", "LBF", "D2M", "D2F", "PBZ", "FBZ"}
-            ):
+            if re.search(
+                r"\b(PRO\s*B|LIGUE\s*B|LBM|LBF|VOLSTAR\s+(?:MASCULINE|FEMININE)\s+2|D2[MF]?|2EME\s+DIVISION)\b",
+                clean_text,
+            ) or code_up in {"LBM", "LBF", "D2M", "D2F", "PBZ", "FBZ"}:
                 division = Division.PRO_B
-            elif (
-                re.search(
-                    r"\b(PRO\s*A|LIGUE\s*A|LAM|LAF|MARMARA|SPIKELIGUE|SAFORELLE|POWER\s*6|ALTERNA|VOLSTAR|D1[MF]?|1ERE\s+DIVISION)\b",
-                    clean_text,
-                )
-                or code_up in {"LAM", "LAF", "MSL", "SPS", "D1M", "D1F", "PAZ", "FAZ"}
-            ):
+            elif re.search(
+                r"\b(PRO\s*A|LIGUE\s*A|LAM|LAF|MARMARA|SPIKELIGUE|SAFORELLE|POWER\s*6|ALTERNA|VOLSTAR|D1[MF]?|1ERE\s+DIVISION)\b",
+                clean_text,
+            ) or code_up in {"LAM", "LAF", "MSL", "SPS", "D1M", "D1F", "PAZ", "FAZ"}:
                 division = Division.PRO_A
         elif re.search(r"\b(ELITE|ÉLITE)\b", clean_text) or code_up.startswith(("EM", "EF")):
-            division = (
-                Division.ELITE_AVENIR
-                if re.search(r"\b(ELITE|ÉLITE)\s*AVENIR\b", clean_text)
-                else Division.ELITE
-            )
+            division = Division.ELITE_AVENIR if re.search(r"\b(ELITE|ÉLITE)\s*AVENIR\b", clean_text) else Division.ELITE
         elif re.search(r"\b(NATIONALE?\s*1|N1|1\s*[MF]|NM1|NF1)\b", clean_text):
             division = Division.NATIONALE_1
         elif re.search(r"\b(NATIONALE?\s*2|N2|2\s*[MF]|NM2|NF2|2FA|2MA)\b", clean_text):

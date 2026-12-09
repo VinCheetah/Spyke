@@ -1,16 +1,13 @@
 import re
-from abc import ABC
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 from bs4 import BeautifulSoup, Tag
 
 from spyke.infrastructure.ffvb.dto import Record
 from spyke.infrastructure.sources.http import HttpDocument
 
-T_RecordType = TypeVar("T_RecordType", bound=Record)
 
-
-class BaseParser(Generic[T_RecordType], ABC):
+class BaseParser[T_RecordType: Record]:
     def clean(self, record: T_RecordType) -> T_RecordType:
         """Clean a record by normalizing its string attributes."""
         raise NotImplementedError("Subclasses must implement the clean method.")
@@ -82,9 +79,7 @@ class BaseParser(Generic[T_RecordType], ABC):
         return text or None
 
 
-class HttpDocumentParser(BaseParser[T_RecordType]):
-    T_RecordType = TypeVar("T_RecordType", bound=Record)
-
+class HttpDocumentParser[T_RecordType: Record](BaseParser[T_RecordType]):
     def parse(self, document: HttpDocument) -> list[T_RecordType]:
         """Parse a document and return a list of records.
 
@@ -179,7 +174,7 @@ class HttpDocumentParser(BaseParser[T_RecordType]):
         return grandparent
 
 
-class CsvParser(HttpDocumentParser[T_RecordType]):
+class CsvParser[T_RecordType: Record](HttpDocumentParser[T_RecordType]):
     def _safe_get(self, row: list[str], index: int, default: str | None = None) -> str | None:
         """Safely get a value from a CSV row by index."""
         if index < 0 or index >= len(row):

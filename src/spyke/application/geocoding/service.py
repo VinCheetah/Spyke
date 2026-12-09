@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sqlalchemy import Select, func, select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from spyke.application.cleaning.locations import department_from_postal_code, is_placeholder_venue_name
@@ -19,7 +18,6 @@ from spyke.domain.enums import GeocodingPrecision
 from spyke.infrastructure.database.models.models import (
     AddressModel,
     ClubModel,
-    DatabaseFacetStateModel,
     EntityModel,
     VenueModel,
 )
@@ -462,7 +460,7 @@ class GeocodingService:
             report.duration_s = round(time.perf_counter() - t0, 3)
             report.by_precision = dict(precision_counts)
             report.by_geocoder = dict(geocoder_counts)
-            self._update_geocoding_facet_state(report)
+            self._update_geocoding_layer_state(report)
             self.session.commit()
         finally:
             if owns_ban:
@@ -695,7 +693,7 @@ class GeocodingService:
                     )
                 )
 
-    def _update_geocoding_facet_state(self, report: GeocodingReport) -> None:
+    def _update_geocoding_layer_state(self, report: GeocodingReport) -> None:
         total_addr = int(self.session.scalar(select(func.count(AddressModel.id))) or 0)
         geo_addr = int(
             self.session.scalar(
@@ -718,8 +716,11 @@ class GeocodingService:
             "by_precision": dict(report.by_precision),
             "by_geocoder": dict(report.by_geocoder),
         }
-        stmt = sqlite_insert(DatabaseFacetStateModel).values(
-            facet="geocoding",
+        from spyke.application.database.layers import upsert_layer_state
+
+        upsert_layer_state(
+            self.session,
+            layer="geocoding",
             status="READY" if geo_addr >= total_addr else "PARTIAL",
             last_run_at=now,
             duration_s=report.duration_s,
@@ -729,17 +730,3 @@ class GeocodingService:
             version="2026.2",
             details=details,
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["facet"],
-            set_={
-                "status": "READY" if geo_addr >= total_addr else "PARTIAL",
-                "last_run_at": now,
-                "duration_s": report.duration_s,
-                "items_total": total_addr,
-                "items_covered": geo_addr,
-                "coverage_pct": cov,
-                "version": "2026.2",
-                "details": details,
-            },
-        )
-        self.session.execute(stmt)

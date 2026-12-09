@@ -14,7 +14,7 @@ from rich.table import Table
 from sqlalchemy import func, select
 
 from spyke.application.geocoding import GeocodeTarget, GeocodingService
-from spyke.cli.shared.progress import format_duration, track_facet_progress
+from spyke.cli.shared.progress import format_duration, track_progress
 from spyke.infrastructure.database.models.models import AddressModel, VenueModel
 from spyke.infrastructure.database.session import DatabaseSession, get_engine, init_database
 
@@ -61,7 +61,7 @@ def geocode_run(
         init_database(engine)
         with (
             DatabaseSession(engine) as session,
-            track_facet_progress(
+            track_progress(
                 console,
                 phase_labels={
                     "cache_restore": "Cache auxiliaire géo",

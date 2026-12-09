@@ -9,14 +9,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from spyke.application.statistics.engine import STATISTICS_VERSION
 from spyke.infrastructure.database.models.models import (
-    DatabaseFacetStateModel,
     PrecomputedAnalyticsModel,
 )
+
+EXPECTED_PRECOMPUTED_SNAPSHOTS = 7
 
 
 @dataclass(slots=True)
@@ -57,55 +57,46 @@ class PrecomputeService:
         payload: dict[str, Any],
         duration_ms: float = 0.0,
     ) -> None:
-        """Upsert a precomputed analytics snapshot."""
+        """Dialect-agnostic upsert of a precomputed analytics snapshot."""
         now = datetime.now(UTC)
-        stmt = sqlite_insert(PrecomputedAnalyticsModel).values(
-            cache_key=cache_key,
-            category=category,
-            payload=payload,
-            statistics_version=STATISTICS_VERSION,
-            duration_ms=round(duration_ms, 2),
-            computed_at=now,
+        rounded_ms = round(duration_ms, 2)
+        existing = self.session.scalar(
+            select(PrecomputedAnalyticsModel).where(PrecomputedAnalyticsModel.cache_key == cache_key)
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["cache_key"],
-            set_={
-                "category": category,
-                "payload": payload,
-                "statistics_version": STATISTICS_VERSION,
-                "duration_ms": round(duration_ms, 2),
-                "computed_at": now,
-            },
-        )
-        self.session.execute(stmt)
+        if existing is None:
+            self.session.add(
+                PrecomputedAnalyticsModel(
+                    cache_key=cache_key,
+                    category=category,
+                    payload=payload,
+                    statistics_version=STATISTICS_VERSION,
+                    duration_ms=rounded_ms,
+                    computed_at=now,
+                )
+            )
+        else:
+            existing.category = category
+            existing.payload = payload
+            existing.statistics_version = STATISTICS_VERSION
+            existing.duration_ms = rounded_ms
+            existing.computed_at = now
 
     def invalidate_all(self) -> int:
-        """Clear all precomputed snapshots and mark the global_analytics facet STALE."""
+        """Clear all precomputed snapshots and mark the global_analytics layer STALE."""
+        from spyke.application.database.layers import upsert_layer_state
+
         prev_count = int(self.session.scalar(select(func.count()).select_from(PrecomputedAnalyticsModel)) or 0)
         self.session.execute(delete(PrecomputedAnalyticsModel))
-        now = datetime.now(UTC)
-        stmt = sqlite_insert(DatabaseFacetStateModel).values(
-            facet="global_analytics",
+        upsert_layer_state(
+            self.session,
+            layer="global_analytics",
             status="STALE",
-            last_run_at=now,
-            duration_s=None,
-            items_total=7,
+            items_total=EXPECTED_PRECOMPUTED_SNAPSHOTS,
             items_covered=0,
             coverage_pct=0.0,
             version=STATISTICS_VERSION,
             details={"reason": "invalidated"},
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["facet"],
-            set_={
-                "status": "STALE",
-                "items_covered": 0,
-                "coverage_pct": 0.0,
-                "version": STATISTICS_VERSION,
-                "details": {"reason": "invalidated"},
-            },
-        )
-        self.session.execute(stmt)
         return prev_count
 
     def precompute_all(
@@ -165,7 +156,7 @@ class PrecomputeService:
                 on_progress("precompute", idx + 1, total_tasks, f"{cache_key} ({elapsed_ms / 1000:.2f}s)")
 
         total_s = round(time.perf_counter() - t_start, 3)
-        now = datetime.now(UTC)
+        self.session.flush()
         total_cached = (
             self.session.scalar(
                 select(func.count())
@@ -174,10 +165,12 @@ class PrecomputeService:
             )
             or 0
         )
-        stmt = sqlite_insert(DatabaseFacetStateModel).values(
-            facet="global_analytics",
+        from spyke.application.database.layers import upsert_layer_state
+
+        upsert_layer_state(
+            self.session,
+            layer="global_analytics",
             status="READY",
-            last_run_at=now,
             duration_s=total_s,
             items_total=len(tasks),
             items_covered=int(total_cached),
@@ -185,20 +178,6 @@ class PrecomputeService:
             version=STATISTICS_VERSION,
             details={"keys": written_keys, "timings_ms": timings_ms},
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["facet"],
-            set_={
-                "status": "READY",
-                "last_run_at": now,
-                "duration_s": total_s,
-                "items_total": len(tasks),
-                "items_covered": int(total_cached),
-                "coverage_pct": round(min(100.0, (len(written_keys) / max(1, len(tasks))) * 100.0), 2),
-                "version": STATISTICS_VERSION,
-                "details": {"keys": written_keys, "timings_ms": timings_ms},
-            },
-        )
-        self.session.execute(stmt)
 
         return PrecomputeReport(
             snapshots_written=len(written_keys),

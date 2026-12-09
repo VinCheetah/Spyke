@@ -77,9 +77,8 @@ def _mini_pool_label(pool_code: str, pool_name: str, *, is_phase_finale: bool = 
         lbl = f"Poule {pool_code[2:].upper()}"
     else:
         lbl = pool_code
-    if "PLACES" in up:
-        if m_pl := re.search(r"(PLACES?\s+\d+\s*(?:[ÀA]|->|-|>)\s*\d+)", up):
-            return f"{lbl} · {m_pl.group(1).title()}"
+    if "PLACES" in up and (m_pl := re.search(r"(PLACES?\s+\d+\s*(?:[ÀA]|->|-|>)\s*\d+)", up)):
+        return f"{lbl} · {m_pl.group(1).title()}"
     if is_phase_finale:
         return f"Brassage — {lbl}"
     return lbl
@@ -668,11 +667,7 @@ def build_structured_bracket(
                     if prefix == () and not is_fin:
                         lbl = _ko_round_label_by_count(len(ms_step), is_final_round=False, lo=c_lo, hi=c_hi)
                     elif is_fin:
-                        lbl = (
-                            "Finale (1er – 2e)"
-                            if sub_lo == 1
-                            else f"Match {sub_lo}e – {sub_lo + 1}e place"
-                        )
+                        lbl = "Finale (1er – 2e)" if sub_lo == 1 else f"Match {sub_lo}e – {sub_lo + 1}e place"
                     round_lists.append((lbl, [_ser(m) for m in ms_step]))
 
                 if not round_lists:
@@ -694,9 +689,7 @@ def build_structured_bracket(
                 champ = _champion_from_match(fin_match) if is_main_section and sub_lo == 1 else None
                 if is_main_section:
                     sec_title = (
-                        f"Tableau Principal (Places {c_lo}–{c_hi})"
-                        if c_lo == 1
-                        else f"Tableau Places {c_lo}–{c_hi}"
+                        f"Tableau Principal (Places {c_lo}–{c_hi})" if c_lo == 1 else f"Tableau Places {c_lo}–{c_hi}"
                     )
                 else:
                     sec_title = f"Tableau de classement (Places {sub_lo}–{sub_hi})"
@@ -854,23 +847,6 @@ def build_structured_bracket(
     return rounds_out, sections_out, ranks
 
 
-def reconstruct_knockout_phase(
-    knockout_matches: list[MatchModel],
-    *,
-    rank_offset: int = 0,
-    brassage_ranks: dict[tuple[str, Any], int] | None = None,
-    name_to_club_id: dict[str, int] | None = None,
-) -> tuple[list[dict[str, Any]], dict[tuple[str, Any], int]]:
-    """Backward-compatible wrapper returning ``(bracket_rounds, ko_ranks)``."""
-    rounds_out, _sections_out, ranks = build_structured_bracket(
-        knockout_matches,
-        rank_offset=rank_offset,
-        brassage_ranks=brassage_ranks,
-        name_to_club_id=name_to_club_id,
-    )
-    return rounds_out, ranks
-
-
 def load_series_pools_and_matches(
     session: Session,
     *,
@@ -1016,9 +992,7 @@ def build_cdf_tournament_view(
         later_tours = set(sorted_prelim_tours[idx_t + 1 :])
         if pf_matches_by_pool:
             later_tours.add(99)
-        qualified_set = {
-            k for k, seen in team_tours_seen.items() if bool(seen & later_tours)
-        }
+        qualified_set = {k for k, seen in team_tours_seen.items() if bool(seen & later_tours)}
         tour_pools_list: list[dict[str, Any]] = []
         dates_in_tour: list[str] = []
         tour_matches_cnt = 0
@@ -1073,9 +1047,7 @@ def build_cdf_tournament_view(
                     "pool_code": pool.code,
                     "label": _mini_pool_label(pool.code, pool.name),
                     "date": min(pool_dates) if pool_dates else None,
-                    "standings": [
-                        {k: v for k, v in sr.items() if k != "key"} for sr in standings
-                    ],
+                    "standings": [{k: v for k, v in sr.items() if k != "key"} for sr in standings],
                     "matches": [_serialize_match_compact(m, name_to_club_id) for m in p_matches],
                 }
             )
@@ -1232,7 +1204,8 @@ def build_cdf_tournament_view(
             final_ranks[tk] = rk
 
         pf_teams_set = {
-            k for m in [m for ms in pf_matches_by_pool.values() for m in ms]
+            k
+            for m in [m for ms in pf_matches_by_pool.values() for m in ms]
             for k in (
                 _team_canonical_key(m.home_team, name_to_club_id),
                 _team_canonical_key(m.away_team, name_to_club_id),
@@ -1357,7 +1330,9 @@ def compute_club_cdf_campaign_summaries(
     team_seasons: list[tuple[TeamSeasonModel, SeasonModel, PoolModel, CompetitionModel]],
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Consolidate CDF Jeunes participations for a club, returning one rich summary per ``(season, series_key)``."""
-    grouped: dict[tuple[str, str], list[tuple[TeamSeasonModel, SeasonModel, PoolModel, CompetitionModel]]] = defaultdict(list)
+    grouped: dict[tuple[str, str], list[tuple[TeamSeasonModel, SeasonModel, PoolModel, CompetitionModel]]] = (
+        defaultdict(list)
+    )
     for ts, sea, pool, comp in team_seasons:
         org_code = pool.organizer.code_ffvb if pool.organizer else ""
         skey, stitle = extract_competition_series(
@@ -1421,7 +1396,12 @@ def build_multi_tour_pool_breakdown(
     is_direct_ko = (
         "PHASE FINALE" in name_up
         or "PHASES FINALES" in name_up
-        or (len(code_up) >= 3 and code_up[2] in {"F", "P", "O", "C", "D"} and code_up[:2] in {"BF", "BM", "CF", "CM", "MF", "MM", "JF", "JM", "PF", "PM", "RF", "RM", "VF", "VM", "YF", "YM"})
+        or (
+            len(code_up) >= 3
+            and code_up[2] in {"F", "P", "O", "C", "D"}
+            and code_up[:2]
+            in {"BF", "BM", "CF", "CM", "MF", "MM", "JF", "JM", "PF", "PM", "RF", "RM", "VF", "VM", "YF", "YM"}
+        )
     )
     if len(journees) <= 1 and not is_direct_ko:
         return None
@@ -1468,7 +1448,11 @@ def build_multi_tour_pool_breakdown(
     for j_num in sorted(by_j_all):
         ms = by_j_all[j_num]
         st = compute_mini_pool_standings(ms, name_to_club_id=name_to_club_id)
-        lbl = f"Phase Finale — {_mini_pool_label(pool.code, pool.name)}" if j_num == 99 else f"Tour {j_num} — {_mini_pool_label(pool.code, pool.name)}"
+        lbl = (
+            f"Phase Finale — {_mini_pool_label(pool.code, pool.name)}"
+            if j_num == 99
+            else f"Tour {j_num} — {_mini_pool_label(pool.code, pool.name)}"
+        )
         tours_out.append(
             {
                 "journee": j_num,
@@ -1598,8 +1582,7 @@ def resolve_team_cdf_campaign(
         if tp:
             tr_copy["date"] = tp.get("date") or tr_copy.get("date")
             tr_copy["standings"] = [
-                {**sr, "is_highlighted": sr.get("key_str") == team_key_str}
-                for sr in tp.get("standings", [])
+                {**sr, "is_highlighted": sr.get("key_str") == team_key_str} for sr in tp.get("standings", [])
             ]
             tr_copy["matches"] = [
                 {
@@ -1617,6 +1600,7 @@ def resolve_team_cdf_campaign(
     phase_finale_journey: dict[str, Any] | None = None
     pf = tourney.get("phase_finale")
     if pf and matched.get("reached_phase_finale"):
+
         def _find_team_mini_pool(pool_list: list[dict[str, Any]]) -> dict[str, Any] | None:
             for mp in pool_list:
                 if any(sr.get("key_str") == team_key_str for sr in mp.get("standings", [])):
@@ -1645,11 +1629,7 @@ def resolve_team_cdf_campaign(
             for km in rd.get("matches", []):
                 if km.get("home_key") == team_key_str or km.get("away_key") == team_key_str:
                     is_home = km.get("home_key") == team_key_str
-                    won_k = (
-                        km.get("winner_key") == team_key_str
-                        if km.get("winner_key") is not None
-                        else None
-                    )
+                    won_k = km.get("winner_key") == team_key_str if km.get("winner_key") is not None else None
                     ko_team_matches.append(
                         {
                             **km,

@@ -12,7 +12,6 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 from sqlalchemy import delete, func, insert, select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from spyke.application.cleaning.normalizers import normalize_key
@@ -20,7 +19,6 @@ from spyke.application.roles.signals import ROLE_SIGNAL_REGISTRY, get_signal_spe
 from spyke.domain.enums import MatchStatus, PlayFormat, RolePlayer, Side
 from spyke.domain.rules.service_timeline import SetTeamInput, reconstruct_set_timeline
 from spyke.infrastructure.database.models.models import (
-    DatabaseFacetStateModel,
     MatchModel,
     MatchPlayerModel,
     MatchProDataModel,
@@ -384,7 +382,7 @@ class PlayerRoleEstimator:
         if not eligible_match_ids:
             duration_s = round(time.perf_counter() - t0, 3)
             if run_mode == "global":
-                self._update_roles_facet(duration_s=duration_s, items_total=0, items_covered=0, details={})
+                self._update_roles_layer(duration_s=duration_s, items_total=0, items_covered=0, details={})
             return RoleEstimationReport(
                 mode=run_mode,
                 matches_processed=0,
@@ -645,9 +643,7 @@ class PlayerRoleEstimator:
         # Deduplicate single-sub pairs within the same match, capping repeated-set multiplicity
         single_sub_counts: Counter[tuple[int, int]] = Counter(single_sub_raw_pairs)
         single_sub_pairs: list[tuple[int, int]] = list(single_sub_counts.keys())
-        single_sub_weights: list[float] = [
-            min(1.45, 1.0 + 0.22 * (cnt - 1)) for cnt in single_sub_counts.values()
-        ]
+        single_sub_weights: list[float] = [min(1.45, 1.0 + 0.22 * (cnt - 1)) for cnt in single_sub_counts.values()]
 
         # 5b. Serve/receive +1 rotation shift & team-bounded first_server starting position prior
         use_shift = _signal_enabled("serve_receive_shift")
@@ -854,9 +850,7 @@ class PlayerRoleEstimator:
         t_agg = time.perf_counter()
         affected_person_ids: list[int] | None = None
         if write_match_filter is not None:
-            affected_person_ids = sorted(
-                {mp_person[i] for i in range(n_mp) if mp_match[i] in write_match_filter}
-            )
+            affected_person_ids = sorted({mp_person[i] for i in range(n_mp) if mp_match[i] in write_match_filter})
         players_estimated, role_dist = self._aggregate_and_persist_career_estimates(
             target_person_ids=affected_person_ids,
             clear_all=(run_mode == "global"),
@@ -880,7 +874,7 @@ class PlayerRoleEstimator:
                 )
                 or 0
             )
-            self._update_roles_facet(
+            self._update_roles_layer(
                 duration_s=duration_s,
                 items_total=int(total_played_all),
                 items_covered=int(covered_all),
@@ -1172,9 +1166,7 @@ class PlayerRoleEstimator:
         pro_rows: list[MatchProDataModel] = []
         for batch in chunked(sorted(set(eligible_match_ids)), 450):
             pro_rows.extend(
-                self.session.scalars(
-                    select(MatchProDataModel).where(MatchProDataModel.match_id.in_(batch))
-                ).all()
+                self.session.scalars(select(MatchProDataModel).where(MatchProDataModel.match_id.in_(batch))).all()
             )
         if not pro_rows:
             return
@@ -1250,7 +1242,7 @@ class PlayerRoleEstimator:
                             role_enum = RolePlayer(str(off_role_val))
                         except ValueError:
                             role_enum = None
-                        if role_enum in ROLE_TO_IDX:
+                        if role_enum is not None and role_enum in ROLE_TO_IDX:
                             probs = np.full(4, 0.015, dtype=np.float64)
                             probs[ROLE_TO_IDX[role_enum]] = 0.955
                             unary_llr[idx] += np.log(probs) - LOG_PI_0
@@ -1799,7 +1791,9 @@ class PlayerRoleEstimator:
             self.session.execute(delete(PlayerRoleEstimateModel))
         elif target_person_ids:
             for batch in chunked(list(target_person_ids), 800):
-                self.session.execute(delete(PlayerRoleEstimateModel).where(PlayerRoleEstimateModel.person_id.in_(batch)))
+                self.session.execute(
+                    delete(PlayerRoleEstimateModel).where(PlayerRoleEstimateModel.person_id.in_(batch))
+                )
 
         records: list[dict[str, Any]] = []
         dist_counter: Counter[str] = Counter()
@@ -1872,9 +1866,9 @@ class PlayerRoleEstimator:
                     secondary = r2 if p2 >= 0.22 else None
                     confidence = round(p1, 4)
 
-                roles_summary = [
-                    {"role": r.value, "score": round(score, 4)} for r, score in ranked if score >= 0.15
-                ][:3]
+                roles_summary = [{"role": r.value, "score": round(score, 4)} for r, score in ranked if score >= 0.15][
+                    :3
+                ]
 
             team_roles_dict: dict[str, dict[str, Any]] = {}
             for ts_id, ts_scores in team_acc.items():
@@ -1913,7 +1907,7 @@ class PlayerRoleEstimator:
 
         return len(records), dict(dist_counter)
 
-    def _update_roles_facet(
+    def _update_roles_layer(
         self,
         *,
         duration_s: float,
@@ -1923,8 +1917,11 @@ class PlayerRoleEstimator:
     ) -> None:
         coverage = round((items_covered / items_total) * 100.0, 2) if items_total > 0 else 0.0
         now = datetime.now(UTC)
-        stmt = sqlite_insert(DatabaseFacetStateModel).values(
-            facet="player_roles",
+        from spyke.application.database.layers import upsert_layer_state
+
+        upsert_layer_state(
+            self.session,
+            layer="player_roles",
             status="READY",
             last_run_at=now,
             duration_s=duration_s,
@@ -1934,19 +1931,5 @@ class PlayerRoleEstimator:
             version=ROLE_ESTIMATION_VERSION,
             details=details,
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["facet"],
-            set_={
-                "status": "READY",
-                "last_run_at": now,
-                "duration_s": duration_s,
-                "items_total": items_total,
-                "items_covered": items_covered,
-                "coverage_pct": coverage,
-                "version": ROLE_ESTIMATION_VERSION,
-                "details": details,
-            },
-        )
-        self.session.execute(stmt)
         # Keep registry import explicitly used for tooling
         _ = len(ROLE_SIGNAL_REGISTRY)

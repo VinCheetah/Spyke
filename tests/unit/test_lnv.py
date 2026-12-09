@@ -957,16 +957,50 @@ def test_lnv_fallback_rally_reconstruction_rotations_and_broken_winner_flag() ->
         return rallies
 
     set1_runs = [
-        ("HOME", 2), ("AWAY", 1), ("HOME", 2), ("AWAY", 2), ("HOME", 1), ("AWAY", 2),
-        ("HOME", 3), ("AWAY", 1), ("HOME", 2), ("AWAY", 2), ("HOME", 2), ("AWAY", 1),
-        ("HOME", 2), ("AWAY", 2), ("HOME", 2), ("AWAY", 2), ("HOME", 2), ("AWAY", 1),
-        ("HOME", 3), ("AWAY", 2), ("HOME", 4),
+        ("HOME", 2),
+        ("AWAY", 1),
+        ("HOME", 2),
+        ("AWAY", 2),
+        ("HOME", 1),
+        ("AWAY", 2),
+        ("HOME", 3),
+        ("AWAY", 1),
+        ("HOME", 2),
+        ("AWAY", 2),
+        ("HOME", 2),
+        ("AWAY", 1),
+        ("HOME", 2),
+        ("AWAY", 2),
+        ("HOME", 2),
+        ("AWAY", 2),
+        ("HOME", 2),
+        ("AWAY", 1),
+        ("HOME", 3),
+        ("AWAY", 2),
+        ("HOME", 4),
     ]
     set2_runs = [
-        ("AWAY", 2), ("HOME", 1), ("AWAY", 2), ("HOME", 2), ("AWAY", 1), ("HOME", 2),
-        ("AWAY", 3), ("HOME", 1), ("AWAY", 2), ("HOME", 2), ("AWAY", 2), ("HOME", 1),
-        ("AWAY", 2), ("HOME", 2), ("AWAY", 2), ("HOME", 2), ("AWAY", 2), ("HOME", 1),
-        ("AWAY", 3), ("HOME", 2), ("AWAY", 4),
+        ("AWAY", 2),
+        ("HOME", 1),
+        ("AWAY", 2),
+        ("HOME", 2),
+        ("AWAY", 1),
+        ("HOME", 2),
+        ("AWAY", 3),
+        ("HOME", 1),
+        ("AWAY", 2),
+        ("HOME", 2),
+        ("AWAY", 2),
+        ("HOME", 1),
+        ("AWAY", 2),
+        ("HOME", 2),
+        ("AWAY", 2),
+        ("HOME", 2),
+        ("AWAY", 2),
+        ("HOME", 1),
+        ("AWAY", 3),
+        ("HOME", 2),
+        ("AWAY", 4),
     ]
 
     report = LnvMatchReport(
@@ -979,8 +1013,7 @@ def test_lnv_fallback_rally_reconstruction_rotations_and_broken_winner_flag() ->
         set_scores={"1": [25, 16], "2": [16, 25]},
         set_durations={"1": 24, "2": 25},
         home_players=[
-            LnvPlayerBoxScore(jersey=str(i), name=f"HOME {i}", starter_sets={1: str(i), 2: str(i)})
-            for i in range(1, 7)
+            LnvPlayerBoxScore(jersey=str(i), name=f"HOME {i}", starter_sets={1: str(i), 2: str(i)}) for i in range(1, 7)
         ],
         away_players=[
             LnvPlayerBoxScore(jersey=str(i + 10), name=f"AWAY {i}", starter_sets={1: str(i), 2: str(i)})

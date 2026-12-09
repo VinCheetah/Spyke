@@ -44,12 +44,7 @@ def _format_ics_dt(d: date, t_str: str | None) -> str:
 
 
 def _escape_ics(value: str) -> str:
-    return (
-        value.replace("\\", "\\\\")
-        .replace(";", "\\;")
-        .replace(",", "\\,")
-        .replace("\n", "\\n")
-    )
+    return value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
 class PersonalizedNewsService:
@@ -113,9 +108,7 @@ class PersonalizedNewsService:
             played_matches = self._load_played_matches(scopes, window_start=None, window_end=None, limit=30)
 
         # 3. Upcoming scheduled matches
-        upcoming_matches = (
-            self._load_upcoming_matches(scopes, from_date=anchor, limit=40) if include_upcoming else []
-        )
+        upcoming_matches = self._load_upcoming_matches(scopes, from_date=anchor, limit=40) if include_upcoming else []
 
         # Hydrate teams, clubs, sets, and player stats for played + upcoming matches
         all_match_rows = played_matches + upcoming_matches
@@ -144,9 +137,7 @@ class PersonalizedNewsService:
             else []
         )
         upcoming = (
-            self._build_upcoming_items(upcoming_matches, scopes=scopes, ts_map=ts_map)
-            if include_upcoming
-            else []
+            self._build_upcoming_items(upcoming_matches, scopes=scopes, ts_map=ts_map) if include_upcoming else []
         )
 
         if kind == "highlight":
@@ -548,6 +539,7 @@ class PersonalizedNewsService:
             return out
         from spyke.web.geo import parse_club_colors
         from spyke.web.logos import club_public_logo_url
+
         for ch in chunked(list(ts_ids), size=400):
             for ts, club in self.session.execute(
                 select(TeamSeasonModel, ClubModel)
@@ -955,9 +947,7 @@ class PersonalizedNewsService:
 
         # D. Followed Club recent weekend digest
         if scopes["clubs"]:
-            club_tally: dict[int, dict[str, Any]] = defaultdict(
-                lambda: {"played": 0, "wins": 0, "last_date": None}
-            )
+            club_tally: dict[int, dict[str, Any]] = defaultdict(lambda: {"played": 0, "wins": 0, "last_date": None})
             for m in played_matches:
                 if m.winner_team_id is None:
                     continue
@@ -1122,9 +1112,7 @@ class PersonalizedNewsService:
                     "category": "upcoming",
                     "title": "Match à venir",
                     "headline": f"{h_info['name']} vs {a_info['name']}",
-                    "summary": " · ".join(
-                        p for p in (f"{m.pool_code} ({div_meta['short']})", t_str, venue_lbl) if p
-                    ),
+                    "summary": " · ".join(p for p in (f"{m.pool_code} ({div_meta['short']})", t_str, venue_lbl) if p),
                     "highlight_value": t_str or "À venir",
                     "route": f"/matches/{m.id}",
                     "match_id": m.id,

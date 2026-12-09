@@ -363,8 +363,7 @@ def get_table_schema(engine: Engine, table_name: str | None = None) -> list[Tabl
 def _coerce_filter_value(col: Column[Any], raw_val: str) -> Any:
     stripped = raw_val.strip()
     if len(stripped) >= 2 and (
-        (stripped.startswith("'") and stripped.endswith("'"))
-        or (stripped.startswith('"') and stripped.endswith('"'))
+        (stripped.startswith("'") and stripped.endswith("'")) or (stripped.startswith('"') and stripped.endswith('"'))
     ):
         stripped = stripped[1:-1]
 

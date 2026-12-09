@@ -334,9 +334,7 @@ class LnvMatchReport:
 
         def _box(raw: dict[str, Any]) -> LnvPlayerBoxScore:
             d = dict(raw)
-            d["starter_sets"] = {
-                int(k): str(v) for k, v in (d.get("starter_sets") or {}).items() if str(k).isdigit()
-            }
+            d["starter_sets"] = {int(k): str(v) for k, v in (d.get("starter_sets") or {}).items() if str(k).isdigit()}
             d["per_set"] = {str(k): v for k, v in (d.get("per_set") or {}).items()}
             return LnvPlayerBoxScore(**d)
 
@@ -1412,17 +1410,26 @@ class LnvDataProjectClient:
     """Async client for discovering and fetching LNV pro match reports and eScoresheets."""
 
     def __init__(self, *, concurrency: int = 4, timeout: float = 25.0) -> None:
-        self._sem = asyncio.Semaphore(max(1, concurrency))
+        self._concurrency = max(1, concurrency)
+        self._sem: asyncio.Semaphore | None = None
+        self._sem_loop: asyncio.AbstractEventLoop | None = None
         self._timeout = timeout
 
+    def _get_sem(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._sem is None or self._sem_loop is not loop:
+            self._sem = asyncio.Semaphore(self._concurrency)
+            self._sem_loop = loop
+        return self._sem
+
     async def _get_text(self, client: httpx.AsyncClient, url: str) -> str:
-        async with self._sem:
+        async with self._get_sem():
             resp = await _request_with_retry(lambda: client.get(url))
             resp.raise_for_status()
             return resp.text
 
     async def fetch_bytes(self, client: httpx.AsyncClient, url: str) -> bytes | None:
-        async with self._sem:
+        async with self._get_sem():
             resp = await _request_with_retry(lambda: client.get(url))
             if resp.status_code == 404:
                 return None
@@ -1442,9 +1449,11 @@ class LnvDataProjectClient:
                 g: self._get_text(client, f"{DATAPROJECT_BASE}/History.aspx?ID={LNV_HISTORY_SEEDS[g]}")
                 for g in include_groups
             }
-            seed_htmls = await asyncio.gather(*seed_tasks.values())
+            seed_htmls = await asyncio.gather(*seed_tasks.values(), return_exceptions=True)
             comp_group_map: dict[int, str] = {}
             for grp, html in zip(seed_tasks.keys(), seed_htmls, strict=True):
+                if isinstance(html, BaseException):
+                    continue
                 for cid in parse_history_competition_ids(html):
                     if recent_only and cid < min_comp_id:
                         continue
@@ -1570,7 +1579,7 @@ class LnvDataProjectClient:
 
         # Postback tabs concurrently after initial GET
         async def _fetch_scoresheet() -> tuple[str | None, bytes | None]:
-            async with self._sem:
+            async with self._get_sem():
                 tab_html = await _post_telerik_tab(
                     client,
                     ref.url,
@@ -1586,7 +1595,7 @@ class LnvDataProjectClient:
             return pdf_url, pdf_bytes
 
         async def _fetch_datavolley_meta() -> dict[str, Any]:
-            async with self._sem:
+            async with self._get_sem():
                 tab_html = await _post_telerik_tab(
                     client,
                     ref.url,
@@ -1605,7 +1614,7 @@ class LnvDataProjectClient:
         async def _fetch_pbp() -> dict[str, list[LnvRallyAction]]:
             if not fetch_play_by_play:
                 return {}
-            async with self._sem:
+            async with self._get_sem():
                 pbp_html = await _post_telerik_tab(
                     client,
                     ref.url,
@@ -1620,7 +1629,7 @@ class LnvDataProjectClient:
                 out_rallies["1"] = set1
             set_cnt = parse_play_by_play_set_count(pbp_html)
             for s_idx in range(1, set_cnt):
-                async with self._sem:
+                async with self._get_sem():
                     s_html = await _post_telerik_tab(
                         client,
                         ref.url,

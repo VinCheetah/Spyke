@@ -1713,14 +1713,14 @@ table.data-table tbody tr:hover {
   flex-shrink: 0;
 }
 
-/* ── Facets & Role Badges ─────────────────────────────────────────────────── */
-.facet-grid {
+/* ── Database Layers & Role Badges ────────────────────────────────────────── */
+.layer-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 
-.facet-card {
+.layer-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -1730,7 +1730,7 @@ table.data-table tbody tr:hover {
   gap: 10px;
 }
 
-.facet-bar-track {
+.layer-bar-track {
   flex: 1;
   height: 8px;
   border-radius: 999px;
@@ -1738,13 +1738,13 @@ table.data-table tbody tr:hover {
   overflow: hidden;
 }
 
-.facet-bar-fill {
+.layer-bar-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--navy), var(--clay));
   border-radius: 999px;
 }
 
-.facet-prob-row {
+.layer-prob-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1760,7 +1760,7 @@ table.data-table tbody tr:hover {
 .badge-role-unk { background: var(--surface-alt); color: var(--ink-muted); }
 
 @media (max-width: 980px) {
-  .facet-grid {
+  .layer-grid {
     grid-template-columns: 1fr;
   }
 }

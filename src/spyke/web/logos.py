@@ -293,7 +293,7 @@ def list_logos_for_review(
                 item[0].logo_confidence or 0.0,
                 item[0].name,
             ),
-            reverse=not desc_order if sort_dir == "asc" else desc_order,
+            reverse=desc_order,
         )
     else:
         filtered.sort(

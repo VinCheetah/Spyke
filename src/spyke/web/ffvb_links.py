@@ -51,20 +51,6 @@ def ffvb_pool_url(
     return f"{_base()}/resu/vbspo_calendrier.php?{urlencode(params)}"
 
 
-def ffvb_pool_export_url(
-    season_code: str | None,
-    organizer_code: str | None,
-    pool_code: str | None = None,
-) -> str | None:
-    """Build the official FFVB structured calendar export URL."""
-    if not season_code or not organizer_code:
-        return None
-    params: dict[str, str] = {"saison": season_code, "codent": organizer_code, "calend": "COMPLET"}
-    if pool_code:
-        params["poule"] = pool_code
-    return f"{_base()}/resu/vbspo_calendrier_export.php?{urlencode(params)}"
-
-
 def ffvb_competition_url(organizer_code: str | None, season_code: str | None = None) -> str | None:
     """Build the official FFVB competition index page for an organizer entity."""
     if not organizer_code:
@@ -80,23 +66,6 @@ def ffvb_club_results_url(club_code: str | None) -> str | None:
     if not club_code:
         return None
     return f"{_base()}/resu/planning_club.php?{urlencode({'cnclub': club_code})}"
-
-
-def ffvb_club_standings_url(club_code: str | None) -> str | None:
-    """Build the official FFVB club teams standings page URL."""
-    if not club_code:
-        return None
-    return f"{_base()}/resu/planning_club_class.php?{urlencode({'cnclub': club_code})}"
-
-
-def ffvb_portal_url() -> str:
-    """Return the main FFVB results portal URL."""
-    return f"{_base()}/resu/planning_volley.php"
-
-
-def ffvb_directory_url() -> str:
-    """Return the main FFVB clubs & entities directory URL."""
-    return f"{_base()}/adressier/recherche.php"
 
 
 def build_ffvb_links_list(items: list[tuple[str, str | None, str]]) -> list[dict[str, str]]:
@@ -133,8 +102,10 @@ def match_ffvb_links(
     scoresheet_pdf_url = _clean_external_url(scoresheet_pdf_url)
     datavolley_pdf_url = _clean_external_url(datavolley_pdf_url)
     is_lnv = (organizer_code or "").strip().upper() == "AALNV"
-    fdme_url = scoresheet_pdf_url if (is_lnv and scoresheet_pdf_url) else (
-        ffvb_fdme_url(season_code, organizer_code, match_code) if (has_fdme and not is_lnv) else None
+    fdme_url = (
+        scoresheet_pdf_url
+        if (is_lnv and scoresheet_pdf_url)
+        else (ffvb_fdme_url(season_code, organizer_code, match_code) if (has_fdme and not is_lnv) else None)
     )
     pool_url = ffvb_pool_url(season_code, organizer_code, pool_code, division_code=division_code, tour=tour)
     comp_url = ffvb_competition_url(organizer_code, season_code)

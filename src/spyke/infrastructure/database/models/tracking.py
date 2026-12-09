@@ -152,9 +152,7 @@ class ErrorReportModel(Base):
     expected_value: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(24), default="OPEN", nullable=False, index=True)
     resolution_note: Mapped[str | None] = mapped_column(Text)
-    reporter_user_id: Mapped[int | None] = mapped_column(
-        ForeignKey("user_account.id", ondelete="SET NULL"), index=True
-    )
+    reporter_user_id: Mapped[int | None] = mapped_column(ForeignKey("user_account.id", ondelete="SET NULL"), index=True)
     reporter_name: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False, index=True

@@ -7,7 +7,7 @@ from spyke.application.imports.base import BaseImporter, run_async
 from spyke.application.imports.fdme_parallel import FdmeParseOutcome, FdmeSourceItem, parse_fdme_files_parallel
 from spyke.application.imports.lnv import LnvImportService
 from spyke.domain.enums import RawDataCategory
-from spyke.domain.match import MatchModel
+from spyke.infrastructure.database.models.models import MatchModel
 from spyke.infrastructure.ffvb.bulk_fdme import (
     BulkFdmeDownloader,
     FdmeBatchSummary,
@@ -18,6 +18,7 @@ from spyke.infrastructure.ffvb.bulk_fdme import (
 from spyke.infrastructure.ffvb.dto import FdmeRecord, MatchRecord
 from spyke.infrastructure.lnv.dataproject import comp_group_from_code
 from spyke.infrastructure.sources.concurrency import ConcurrencyMode, ConcurrencySnapshot
+from spyke.infrastructure.storage.models import ArchiveStatus
 
 
 def is_played_match(match: MatchRecord) -> bool:
@@ -82,9 +83,12 @@ class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
         on_progress: Callable[[FdmeDownloadResult], None] | None = None,
         on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
         downloader: BulkFdmeDownloader | None = None,
+        tasks: Sequence[FdmeTask] | None = None,
     ) -> FdmeBatchSummary:
         """Download, validate, and archive FDME PDFs (FFVB + LNV DataProject for AALNV)."""
-        tasks = self.build_tasks(matches, limit=limit, played_only=played_only)
+        resolved_tasks = (
+            list(tasks) if tasks is not None else self.build_tasks(matches, limit=limit, played_only=played_only)
+        )
         archive = getattr(self.client, "archive", None)
 
         # Route real pro AALNV matches away from FFVB's empty placeholder endpoint
@@ -93,7 +97,7 @@ class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
         lnv_task_map: dict[tuple[str, str], FdmeTask] = {}
         matched_by_key = {(m.season.code, m.entity.strip().upper(), m.code.strip()): m for m in matches}
 
-        for task in tasks:
+        for task in resolved_tasks:
             if (
                 archive is not None
                 and task.entity_code.strip().upper() == "AALNV"
@@ -137,12 +141,13 @@ class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
                         summary.counts.get(FdmeDownloadStatus.DOWNLOADED, 0) + 1
                     )
                 else:
-                    summary.results.append(
-                        FdmeDownloadResult(task=task, status=FdmeDownloadStatus.NOT_FOUND)
-                    )
+                    res = FdmeDownloadResult(task=task, status=FdmeDownloadStatus.NOT_FOUND)
+                    summary.results.append(res)
                     summary.counts[FdmeDownloadStatus.NOT_FOUND] = (
                         summary.counts.get(FdmeDownloadStatus.NOT_FOUND, 0) + 1
                     )
+                if on_progress is not None:
+                    on_progress(res)
 
         self.last_summary = summary
         return summary
@@ -161,6 +166,7 @@ class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
         on_progress: Callable[[FdmeDownloadResult], None] | None = None,
         on_telemetry: Callable[[ConcurrencySnapshot], None] | None = None,
         downloader: BulkFdmeDownloader | None = None,
+        tasks: Sequence[FdmeTask] | None = None,
     ) -> FdmeBatchSummary:
         """Synchronous wrapper around ``download_fdmes_async``."""
         return run_async(
@@ -176,6 +182,7 @@ class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
                 on_progress=on_progress,
                 on_telemetry=on_telemetry,
                 downloader=downloader,
+                tasks=tasks,
             )
         )
 
@@ -203,22 +210,44 @@ class FdmeImporter(BaseImporter[FdmeRecord, MatchModel]):
         if archive is None:
             return FdmeParseOutcome(records={}, errors=[])
 
-        items: list[FdmeSourceItem] = []
-        for res in summary.results:
-            if res.status not in (FdmeDownloadStatus.DOWNLOADED, FdmeDownloadStatus.ALREADY_PRESENT):
-                continue
-            if (
+        # Filter eligible results, then batch-resolve archive file paths per season (no N+1 queries)
+        ready_results = [
+            res
+            for res in summary.results
+            if res.status in (FdmeDownloadStatus.DOWNLOADED, FdmeDownloadStatus.ALREADY_PRESENT)
+            and not (
                 skip_keys
                 and res.status == FdmeDownloadStatus.ALREADY_PRESENT
                 and (res.task.season, res.task.entity_code.strip().upper(), res.task.match_code.strip()) in skip_keys
-            ):
-                continue
-            entry = archive.get_entry(
-                category=RawDataCategory.FDME,
-                params=res.task.archive_params,
             )
-            if entry is not None and entry.file_path:
-                path = archive.resolve_path(entry.file_path)
+        ]
+        if not ready_results:
+            return FdmeParseOutcome(records={}, errors=[])
+
+        file_path_by_key: dict[tuple[str, str, str], str] = {}
+        seasons_needed = sorted({res.task.season for res in ready_results})
+        for s_code in seasons_needed:
+            entries, _ = archive.list_entries(
+                category=RawDataCategory.FDME,
+                status=ArchiveStatus.ARCHIVED,
+                season=s_code,
+                limit=None,
+            )
+            for entry in entries:
+                if entry.season and entry.entity_code and entry.match_code and entry.file_path:
+                    file_path_by_key[(entry.season, entry.entity_code.strip().upper(), entry.match_code.strip())] = (
+                        entry.file_path
+                    )
+
+        items: list[FdmeSourceItem] = []
+        for res in ready_results:
+            lookup_key = (res.task.season, res.task.entity_code.strip().upper(), res.task.match_code.strip())
+            rel_path = file_path_by_key.get(lookup_key)
+            if rel_path is None:
+                entry = archive.get_entry(category=RawDataCategory.FDME, params=res.task.archive_params)
+                rel_path = entry.file_path if entry is not None else None
+            if rel_path:
+                path = archive.resolve_path(rel_path)
                 if path.exists():
                     items.append(
                         FdmeSourceItem(

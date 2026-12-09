@@ -89,6 +89,17 @@ def _parse_listing_page(html_text: str, gender: str) -> tuple[list[VolleyboxClub
     return items, max_page
 
 
+def _is_social_host(host: str) -> bool:
+    clean = host.lower().split(":")[0].strip(".")
+    return any(clean == s or clean.endswith(f".{s}") for s in _SOCIAL_HOSTS)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_suffix(f"{path.suffix}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
 def _parse_detail_page(html_text: str, url: str) -> VolleyboxClubDetail:
     soup = BeautifulSoup(html_text, "lxml")
     website: str | None = None
@@ -97,7 +108,7 @@ def _parse_detail_page(html_text: str, url: str) -> VolleyboxClubDetail:
         if not href.startswith(("http://", "https://")):
             continue
         host = urlparse(href).netloc.lower()
-        if host and not any(s in host for s in _SOCIAL_HOSTS):
+        if host and not _is_social_host(host):
             website = href
             break
 
@@ -153,10 +164,14 @@ class VolleyboxClient:
                 max_page = 1
                 while page <= max_page:
                     page_url = base_url if page == 1 else f"{base_url}&page={page}"
-                    resp = client.get(page_url)
-                    if resp.status_code in (403, 429):
-                        time.sleep(3.0)
+                    try:
                         resp = client.get(page_url)
+                        if resp.status_code in (403, 429):
+                            time.sleep(3.0)
+                            resp = client.get(page_url)
+                    except httpx.HTTPError as exc:
+                        logger.warning("Volleybox %s page %d network error: %s", gender, page, exc)
+                        break
                     if resp.status_code != 200:
                         logger.warning("Volleybox %s page %d returned HTTP %d", gender, page, resp.status_code)
                         break
@@ -169,9 +184,9 @@ class VolleyboxClient:
                         time.sleep(self.request_delay)
 
         if entries:
-            self.index_cache_path.write_text(
+            _atomic_write_text(
+                self.index_cache_path,
                 json.dumps([asdict(e) for e in entries], ensure_ascii=False, indent=2),
-                encoding="utf-8",
             )
             return entries
         if self.index_cache_path.exists():

@@ -1142,10 +1142,7 @@ def list_matches(
         ).all():
             org_code_by_id[int(oid)] = ocode
     ts_ids = {
-        int(tid)
-        for row in page_items
-        for tid in (row.get("home_team_id"), row.get("away_team_id"))
-        if tid is not None
+        int(tid) for row in page_items for tid in (row.get("home_team_id"), row.get("away_team_id")) if tid is not None
     }
     club_by_ts: dict[int, ClubModel] = {}
     if ts_ids:
@@ -1235,10 +1232,7 @@ def list_competitions(
             if pcode:
                 comp_pool_codes[cid].add(pcode)
 
-    parent_codes = {
-        e.id: e.code_ffvb
-        for e in session.scalars(select(EntityModel)).all()
-    }
+    parent_codes = {e.id: e.code_ffvb for e in session.scalars(select(EntityModel)).all()}
 
     raw_items: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for comp, cs, scode, syear, ent in rows:
@@ -1466,9 +1460,7 @@ def list_pools(
                 "sets_to_win": s_win,
                 "points_per_set": p_set,
                 "tiebreak_points": tb_pts,
-                "match_format_label": format_match_format_label(
-                    pool.play_format, s_win, p_set, tb_pts
-                ),
+                "match_format_label": format_match_format_label(pool.play_format, s_win, p_set, tb_pts),
                 "teams_count": ps.teams_count if ps else 0,
                 "matches_total": ps.matches_total if ps else 0,
                 "matches_played": ps.matches_played if ps else 0,

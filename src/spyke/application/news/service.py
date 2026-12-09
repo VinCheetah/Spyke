@@ -17,7 +17,6 @@ from spyke.application.news.registry import NEWS_CRITERIA_REGISTRY, get_criterio
 from spyke.domain.enums import MatchStatus
 from spyke.infrastructure.database.models.models import (
     ClubModel,
-    DatabaseFacetStateModel,
     MatchModel,
     MatchSetModel,
     MatchStatisticsModel,
@@ -145,7 +144,7 @@ class NewsGenerationService:
         )
         if window_start is None or window_end is None:
             self.session.execute(delete(NewsItemModel))
-            self._save_facet_state(now_utc, time.perf_counter() - t0, 0, 0, None, None, {}, {})
+            self._save_layer_state(now_utc, time.perf_counter() - t0, 0, 0, None, None, {}, {})
             self.session.flush()
             return NewsDigestReport(
                 window_start=None,
@@ -201,7 +200,7 @@ class NewsGenerationService:
 
         if not match_rows:
             self.session.execute(delete(NewsItemModel))
-            self._save_facet_state(now_utc, time.perf_counter() - t0, 0, 0, window_start, window_end, {}, {})
+            self._save_layer_state(now_utc, time.perf_counter() - t0, 0, 0, window_start, window_end, {}, {})
             self.session.flush()
             return NewsDigestReport(
                 window_start=window_start,
@@ -929,8 +928,7 @@ class NewsGenerationService:
                             title="Balles de match sauvées",
                             headline=f"{pname} ({t_name}) sauve {mp_saved} balles de match au service",
                             summary=(
-                                f"{r.pool_code} ({r.division.value}) · "
-                                f"Victoire arrachée ({r.home_sets}–{r.away_sets})."
+                                f"{r.pool_code} ({r.division.value}) · Victoire arrachée ({r.home_sets}–{r.away_sets})."
                             ),
                             highlight_value=f"{mp_saved}/{mp_press} BM",
                             route=f"/players/{pms.person_id}",
@@ -1018,7 +1016,7 @@ class NewsGenerationService:
 
         _mark(7, f"{len(selected)} brèves retenues", "selection_and_save")
         dur = time.perf_counter() - t0
-        self._save_facet_state(
+        self._save_layer_state(
             now_utc,
             dur,
             len(match_rows),
@@ -1128,7 +1126,7 @@ class NewsGenerationService:
 
         return selected
 
-    def _save_facet_state(
+    def _save_layer_state(
         self,
         now_utc: datetime,
         duration_s: float,
@@ -1150,30 +1148,20 @@ class NewsGenerationService:
         }
         if stage_timings:
             details["stage_timings"] = dict(stage_timings)
-        existing = self.session.scalar(select(DatabaseFacetStateModel).where(DatabaseFacetStateModel.facet == "news"))
-        if existing is None:
-            self.session.add(
-                DatabaseFacetStateModel(
-                    facet="news",
-                    status="READY" if items_selected > 0 or matches_scanned == 0 else "EMPTY",
-                    last_run_at=now_utc,
-                    duration_s=round(duration_s, 3),
-                    items_total=matches_scanned,
-                    items_covered=items_selected,
-                    coverage_pct=100.0 if items_selected > 0 else 0.0,
-                    version=NEWS_VERSION,
-                    details=details,
-                )
-            )
-        else:
-            existing.status = "READY" if items_selected > 0 or matches_scanned == 0 else "EMPTY"
-            existing.last_run_at = now_utc
-            existing.duration_s = round(duration_s, 3)
-            existing.items_total = matches_scanned
-            existing.items_covered = items_selected
-            existing.coverage_pct = 100.0 if items_selected > 0 else 0.0
-            existing.version = NEWS_VERSION
-            existing.details = details
+        from spyke.application.database.layers import upsert_layer_state
+
+        upsert_layer_state(
+            self.session,
+            layer="news",
+            status="READY" if items_selected > 0 or matches_scanned == 0 else "EMPTY",
+            last_run_at=now_utc,
+            duration_s=duration_s,
+            items_total=matches_scanned,
+            items_covered=items_selected,
+            coverage_pct=100.0 if items_selected > 0 else 0.0,
+            version=NEWS_VERSION,
+            details=details,
+        )
 
 
 def get_active_news(session: Session, *, limit: int = 24) -> dict[str, Any]:

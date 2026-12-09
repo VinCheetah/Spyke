@@ -1,4 +1,4 @@
-"""Multi-faceted database status reporter covering data, global stats, geocoding, logos, news, and roles."""
+"""Multi-layer database status reporter covering data, stats, geocoding, logos, news, and player roles."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from spyke.application.database.precompute import EXPECTED_PRECOMPUTED_SNAPSHOTS
 from spyke.application.news.registry import NEWS_CRITERIA_REGISTRY
 from spyke.application.statistics.engine import STATISTICS_VERSION
 from spyke.domain.enums import MatchStatus, RolePlayer
@@ -16,7 +17,7 @@ from spyke.infrastructure.database.models.models import (
     ClubModel,
     CompetitionModel,
     DataAnomalyModel,
-    DatabaseFacetStateModel,
+    DatabaseLayerStateModel,
     ImportRunModel,
     MatchModel,
     MatchPlayerModel,
@@ -39,55 +40,180 @@ from spyke.infrastructure.database.models.models import (
 )
 from spyke.infrastructure.storage.reference_cache import ReferenceCacheStore
 
+_NON_PLAYED_STATUSES: tuple[MatchStatus, ...] = (
+    MatchStatus.SCHEDULED,
+    MatchStatus.EXEMPT,
+    MatchStatus.CANCELLED,
+    MatchStatus.POSTPONED,
+    MatchStatus.UNKNOWN,
+)
 
-def _pct(part: int, total: int) -> float:
-    return round((part / total) * 100.0, 2) if total > 0 else 0.0
+REFRESH_PIPELINE_STEPS: tuple[str, ...] = (
+    "ingest",
+    "geocode",
+    "logos",
+    "stats",
+    "roles",
+    "news",
+    "precompute",
+)
+
+
+def _pct(part: int, total: int, *, cap: float = 100.0) -> float:
+    if total <= 0:
+        return 0.0
+    return round(min(cap, (part / total) * 100.0), 2)
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _iso(dt: datetime | None) -> str | None:
-    if dt is None:
-        return None
-    return dt.astimezone(UTC).isoformat() if dt.tzinfo else dt.isoformat()
+    norm = _as_utc(dt)
+    return norm.isoformat() if norm is not None else None
 
 
-class DatabaseFacetManager:
-    """Computes structured health, coverage, and freshness across all 6 Spyke database facets."""
+def _is_older_than(candidate: datetime | None, *upstream: datetime | None, tolerance_s: float = 1.0) -> bool:
+    """Return True if ``candidate`` is strictly older than any non-null ``upstream`` timestamp."""
+    cand_utc = _as_utc(candidate)
+    if cand_utc is None:
+        return False
+    for up in upstream:
+        up_utc = _as_utc(up)
+        if up_utc is not None and (up_utc - cand_utc).total_seconds() > tolerance_s:
+            return True
+    return False
+
+
+def upsert_layer_state(
+    session: Session,
+    *,
+    layer: str,
+    status: str,
+    last_run_at: datetime | None = None,
+    duration_s: float | None = None,
+    items_total: int = 0,
+    items_covered: int = 0,
+    coverage_pct: float | None = None,
+    version: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> DatabaseLayerStateModel:
+    """Dialect-agnostic upsert of a ``database_layer_state`` row."""
+    now = last_run_at or datetime.now(UTC)
+    existing = session.scalar(select(DatabaseLayerStateModel).where(DatabaseLayerStateModel.layer == layer))
+    rounded_dur = round(float(duration_s), 3) if duration_s is not None else None
+    payload_details = dict(details) if details is not None else {}
+
+    if existing is None:
+        row = DatabaseLayerStateModel(
+            layer=layer,
+            status=status,
+            last_run_at=now,
+            duration_s=rounded_dur,
+            items_total=int(items_total),
+            items_covered=int(items_covered),
+            coverage_pct=coverage_pct,
+            version=version,
+            details=payload_details,
+        )
+        session.add(row)
+        return row
+
+    existing.status = status
+    existing.last_run_at = now
+    if duration_s is not None:
+        existing.duration_s = rounded_dur
+    existing.items_total = int(items_total)
+    existing.items_covered = int(items_covered)
+    existing.coverage_pct = coverage_pct
+    if version is not None:
+        existing.version = version
+    if details is not None:
+        existing.details = payload_details
+    return existing
+
+
+class DatabaseLayerManager:
+    """Computes structured health, coverage, and freshness across all 6 Spyke database layers."""
 
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def get_all_facets(self) -> dict[str, Any]:
-        """Return structured telemetry for all 6 management facets plus summary KPIs."""
-        stored_states = {
-            row.facet: row for row in self.session.scalars(select(DatabaseFacetStateModel)).all()
-        }
+    def get_all_layers(self) -> dict[str, Any]:
+        """Return structured telemetry for all 6 database layers plus summary KPIs."""
+        stored_states = {row.layer: row for row in self.session.scalars(select(DatabaseLayerStateModel)).all()}
         cache_stats = ReferenceCacheStore.for_session(self.session).stats()
 
-        data_facet = self._build_data_facet(stored_states.get("ingestion"))
-        global_stats_facet = self._build_global_stats_facet(
-            stats_state=stored_states.get("statistics"),
-            precompute_state=stored_states.get("global_analytics"),
-        )
-        geocoding_facet = self._build_geocoding_facet(stored_states.get("geocoding"), cache_stats=cache_stats)
-        logos_facet = self._build_logos_facet(stored_states.get("logos"), cache_stats=cache_stats)
-        news_facet = self._build_news_facet(stored_states.get("news"))
-        roles_facet = self._build_roles_facet(stored_states.get("player_roles"))
+        ingestion_state = stored_states.get("ingestion")
+        stats_state = stored_states.get("statistics")
+        precompute_state = stored_states.get("global_analytics")
+        geo_state = stored_states.get("geocoding")
+        logos_state = stored_states.get("logos")
+        news_state = stored_states.get("news")
+        roles_state = stored_states.get("player_roles")
 
-        facets_list = [
-            data_facet,
-            global_stats_facet,
-            geocoding_facet,
-            logos_facet,
-            news_facet,
-            roles_facet,
+        data_layer = self._build_data_layer(ingestion_state)
+        geocoding_layer = self._build_geocoding_layer(geo_state, cache_stats=cache_stats)
+        logos_layer = self._build_logos_layer(logos_state, cache_stats=cache_stats)
+        roles_layer = self._build_roles_layer(roles_state, ingestion_state=ingestion_state)
+        news_layer = self._build_news_layer(
+            news_state,
+            ingestion_state=ingestion_state,
+            stats_state=stats_state,
+        )
+        global_stats_layer = self._build_global_stats_layer(
+            stats_state=stats_state,
+            precompute_state=precompute_state,
+            ingestion_state=ingestion_state,
+            upstream_for_precompute=(stats_state, roles_state, news_state, geo_state, logos_state),
+        )
+
+        layers_list = [
+            data_layer,
+            global_stats_layer,
+            geocoding_layer,
+            logos_layer,
+            news_layer,
+            roles_layer,
         ]
+
+        ready_count = sum(1 for item in layers_list if item["status"] == "READY")
+        stale_layers = [item["key"] for item in layers_list if item["status"] == "STALE"]
+        pending_layers = [item["key"] for item in layers_list if item["status"] in {"EMPTY", "PENDING", "PARTIAL"}]
+
+        if ready_count == len(layers_list):
+            overall_status = "READY"
+            rec_cmd = "À jour"
+        elif data_layer["status"] == "EMPTY":
+            overall_status = "EMPTY"
+            rec_cmd = "spyke db refresh"
+        elif stale_layers:
+            overall_status = "STALE"
+            rec_cmd = "spyke db refresh"
+        else:
+            overall_status = "PARTIAL"
+            rec_cmd = "spyke db refresh"
+
         return {
             "generated_at": datetime.now(UTC).isoformat(),
-            "facets": facets_list,
-            "by_key": {f["key"]: f for f in facets_list},
+            "summary": {
+                "overall_status": overall_status,
+                "ready_count": ready_count,
+                "total_layers": len(layers_list),
+                "stale_layers": stale_layers,
+                "pending_layers": pending_layers,
+                "recommended_action": rec_cmd,
+            },
+            "layers": layers_list,
+            "by_key": {item["key"]: item for item in layers_list},
         }
 
-    def _serialize_state(self, state: DatabaseFacetStateModel | None) -> dict[str, Any] | None:
+    def _serialize_state(self, state: DatabaseLayerStateModel | None) -> dict[str, Any] | None:
         if state is None:
             return None
         return {
@@ -101,7 +227,7 @@ class DatabaseFacetManager:
             "details": state.details,
         }
 
-    def _build_data_facet(self, ingestion_state: DatabaseFacetStateModel | None) -> dict[str, Any]:
+    def _build_data_layer(self, ingestion_state: DatabaseLayerStateModel | None) -> dict[str, Any]:
         match_agg = self.session.execute(
             select(
                 func.count(MatchModel.id),
@@ -127,16 +253,29 @@ class DatabaseFacetManager:
         matches_with_fdme = int(match_agg[5] or 0)
         played_with_fdme = int(match_agg[6] or 0)
 
-        seasons_count = int(self.session.scalar(select(func.count()).select_from(SeasonModel)) or 0)
-        competitions_count = int(self.session.scalar(select(func.count()).select_from(CompetitionModel)) or 0)
-        pools_count = int(self.session.scalar(select(func.count()).select_from(PoolModel)) or 0)
-        clubs_count = int(self.session.scalar(select(func.count()).select_from(ClubModel)) or 0)
-        teams_count = int(self.session.scalar(select(func.count()).select_from(TeamSeasonModel)) or 0)
-        persons_count = int(self.session.scalar(select(func.count()).select_from(PersonModel)) or 0)
-        sets_count = int(self.session.scalar(select(func.count()).select_from(MatchSetModel)) or 0)
-        anomalies_count = int(self.session.scalar(select(func.count()).select_from(DataAnomalyModel)) or 0)
+        counts_row = self.session.execute(
+            select(
+                select(func.count()).select_from(SeasonModel).scalar_subquery(),
+                select(func.count()).select_from(CompetitionModel).scalar_subquery(),
+                select(func.count()).select_from(PoolModel).scalar_subquery(),
+                select(func.count()).select_from(ClubModel).scalar_subquery(),
+                select(func.count()).select_from(TeamSeasonModel).scalar_subquery(),
+                select(func.count()).select_from(PersonModel).scalar_subquery(),
+                select(func.count()).select_from(MatchSetModel).scalar_subquery(),
+                select(func.count()).select_from(DataAnomalyModel).scalar_subquery(),
+            )
+        ).one()
+        (
+            seasons_count,
+            competitions_count,
+            pools_count,
+            clubs_count,
+            teams_count,
+            persons_count,
+            sets_count,
+            anomalies_count,
+        ) = (int(v or 0) for v in counts_row)
 
-        # Breakdown by season
         season_rows = self.session.execute(
             select(
                 SeasonModel.code,
@@ -170,17 +309,17 @@ class DatabaseFacetManager:
             for code, tot, pl, fd, min_d, max_d in season_rows
         ]
 
-        last_import = self.session.scalar(
-            select(ImportRunModel).order_by(ImportRunModel.started_at.desc()).limit(1)
-        )
+        last_import = self.session.scalar(select(ImportRunModel).order_by(ImportRunModel.started_at.desc()).limit(1))
         fdme_pct = _pct(played_with_fdme, matches_played)
         played_pct = _pct(matches_played, matches_total)
+        status = "READY" if matches_total > 0 else "EMPTY"
 
         return {
             "key": "data",
             "label": "Données & couverture des matchs",
-            "status": "READY" if matches_total > 0 else "EMPTY",
-            "primary_metric": f"{fdme_pct:.1f}% FDME",
+            "status": status,
+            "stale_reason": None,
+            "primary_metric": f"{matches_total:,} matchs · {fdme_pct:.1f}% FDME",
             "coverage_pct": fdme_pct,
             "last_run_at": _iso(ingestion_state.last_run_at)
             if ingestion_state
@@ -222,15 +361,23 @@ class DatabaseFacetManager:
                 else None
             ),
             "state": self._serialize_state(ingestion_state),
-            "recommended_action": "spyke db ingest" if matches_total == 0 else "spyke db ingest (import incrémental)",
+            "recommended_action": "spyke db ingest" if status == "EMPTY" else "À jour",
         }
 
-    def _build_global_stats_facet(
+    def _build_global_stats_layer(
         self,
         *,
-        stats_state: DatabaseFacetStateModel | None,
-        precompute_state: DatabaseFacetStateModel | None,
+        stats_state: DatabaseLayerStateModel | None,
+        precompute_state: DatabaseLayerStateModel | None,
+        ingestion_state: DatabaseLayerStateModel | None,
+        upstream_for_precompute: tuple[DatabaseLayerStateModel | None, ...],
     ) -> dict[str, Any]:
+        playable_matches = int(
+            self.session.scalar(
+                select(func.count()).select_from(MatchModel).where(MatchModel.status.not_in(list(_NON_PLAYED_STATUSES)))
+            )
+            or 0
+        )
         played_fdme = int(
             self.session.scalar(
                 select(func.count())
@@ -248,11 +395,16 @@ class DatabaseFacetManager:
         match_stats_count = int(match_stats_agg[0] or 0)
         timelines_valid = int(match_stats_agg[1] or 0)
 
-        pms_count = int(self.session.scalar(select(func.count()).select_from(PlayerMatchStatisticsModel)) or 0)
-        ts_stats_count = int(self.session.scalar(select(func.count()).select_from(TeamSeasonStatisticsModel)) or 0)
-        ps_stats_count = int(self.session.scalar(select(func.count()).select_from(PlayerSeasonStatisticsModel)) or 0)
-        pc_stats_count = int(self.session.scalar(select(func.count()).select_from(PlayerCareerStatisticsModel)) or 0)
-        pool_stats_count = int(self.session.scalar(select(func.count()).select_from(PoolStatisticsModel)) or 0)
+        stat_counts = self.session.execute(
+            select(
+                select(func.count()).select_from(PlayerMatchStatisticsModel).scalar_subquery(),
+                select(func.count()).select_from(TeamSeasonStatisticsModel).scalar_subquery(),
+                select(func.count()).select_from(PlayerSeasonStatisticsModel).scalar_subquery(),
+                select(func.count()).select_from(PlayerCareerStatisticsModel).scalar_subquery(),
+                select(func.count()).select_from(PoolStatisticsModel).scalar_subquery(),
+            )
+        ).one()
+        pms_count, ts_stats_count, ps_stats_count, pc_stats_count, pool_stats_count = (int(v or 0) for v in stat_counts)
 
         cached_rows = self.session.execute(
             select(
@@ -263,26 +415,59 @@ class DatabaseFacetManager:
                 PrecomputedAnalyticsModel.computed_at,
             ).order_by(PrecomputedAnalyticsModel.cache_key)
         ).all()
+        expected_snapshots = EXPECTED_PRECOMPUTED_SNAPSHOTS
         valid_snapshots = sum(1 for _, _, ver, _, _ in cached_rows if ver == STATISTICS_VERSION)
-        expected_snapshots = 7
 
-        coverage_pct = _pct(match_stats_count, played_fdme) if played_fdme > 0 else 0.0
+        coverage_pct = _pct(match_stats_count, playable_matches) if playable_matches > 0 else 0.0
         cache_pct = _pct(valid_snapshots, expected_snapshots)
 
-        status = "READY"
-        if played_fdme > 0 and match_stats_count < played_fdme:
+        stats_stale = (
+            ingestion_state is not None
+            and stats_state is not None
+            and _is_older_than(stats_state.last_run_at, ingestion_state.last_run_at)
+        )
+        precompute_stale = (precompute_state is not None and precompute_state.status == "STALE") or (
+            precompute_state is not None
+            and _is_older_than(
+                precompute_state.last_run_at,
+                *(st.last_run_at if st else None for st in upstream_for_precompute),
+            )
+        )
+
+        stale_reason: str | None = None
+        if playable_matches == 0 and match_stats_count == 0 and valid_snapshots == 0:
+            status = "EMPTY"
+        elif playable_matches > 0 and match_stats_count < playable_matches:
             status = "PARTIAL"
+        elif stats_stale:
+            status = "STALE"
+            stale_reason = "Ingestion plus récente que les statistiques"
         elif valid_snapshots == 0:
             status = "STALE" if match_stats_count > 0 else "EMPTY"
+            if status == "STALE":
+                stale_reason = "Snapshots UI non précalculés"
         elif valid_snapshots < expected_snapshots:
             status = "PARTIAL"
+        elif precompute_stale:
+            status = "STALE"
+            stale_reason = "Couches en amont actualisées depuis le dernier précalcul UI"
+        else:
+            status = "READY"
+
+        if status == "READY":
+            rec_action = "À jour"
+        elif playable_matches > 0 and (match_stats_count < playable_matches or stats_stale):
+            rec_action = "spyke db refresh --only stats,precompute"
+        else:
+            rec_action = "spyke db precompute"
 
         return {
             "key": "global_stats",
             "label": "Statistiques globales & précalcul UI",
             "status": status,
+            "stale_reason": stale_reason,
             "primary_metric": f"{valid_snapshots}/{expected_snapshots} caches · {coverage_pct:.1f}% stats",
-            "coverage_pct": cache_pct if match_stats_count >= played_fdme else coverage_pct,
+            "coverage_pct": cache_pct if match_stats_count >= playable_matches else coverage_pct,
             "last_run_at": _iso(precompute_state.last_run_at)
             if precompute_state
             else (_iso(stats_state.last_run_at) if stats_state else None),
@@ -291,6 +476,7 @@ class DatabaseFacetManager:
             else (stats_state.duration_s if stats_state else None),
             "metrics": {
                 "statistics_version": STATISTICS_VERSION,
+                "playable_matches": playable_matches,
                 "played_fdme_matches": played_fdme,
                 "match_statistics_rows": match_stats_count,
                 "timelines_valid_matches": timelines_valid,
@@ -303,6 +489,8 @@ class DatabaseFacetManager:
                 "precomputed_snapshots_valid": valid_snapshots,
                 "precomputed_snapshots_expected": expected_snapshots,
                 "precomputed_cache_pct": cache_pct,
+                "stats_stale": stats_stale,
+                "precompute_stale": precompute_stale,
             },
             "snapshots": [
                 {
@@ -311,17 +499,18 @@ class DatabaseFacetManager:
                     "version": ver,
                     "duration_ms": dur,
                     "computed_at": _iso(c_at),
-                    "fresh": ver == STATISTICS_VERSION,
+                    "fresh": ver == STATISTICS_VERSION and not precompute_stale,
                 }
                 for k, cat, ver, dur, c_at in cached_rows
             ],
             "state": self._serialize_state(precompute_state) or self._serialize_state(stats_state),
-            "recommended_action": "spyke stats compute && spyke db precompute",
+            "stats_state": self._serialize_state(stats_state),
+            "recommended_action": rec_action,
         }
 
-    def _build_geocoding_facet(
+    def _build_geocoding_layer(
         self,
-        state: DatabaseFacetStateModel | None,
+        state: DatabaseLayerStateModel | None,
         *,
         cache_stats: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -336,10 +525,7 @@ class DatabaseFacetManager:
                 ),
                 func.sum(
                     case(
-                        (
-                            AddressModel.geocoded_at.is_not(None) & AddressModel.latitude.is_(None),
-                            1,
-                        ),
+                        (AddressModel.geocoded_at.is_not(None) & AddressModel.latitude.is_(None), 1),
                         else_=0,
                     )
                 ),
@@ -380,7 +566,8 @@ class DatabaseFacetManager:
             "key": "geocoding",
             "label": "Géocodage des adresses & salles",
             "status": status,
-            "primary_metric": f"{addr_geocoded}/{addr_total} ({cov_pct:.1f}%)",
+            "stale_reason": None,
+            "primary_metric": f"{addr_geocoded:,}/{addr_total:,} ({cov_pct:.1f}%)",
             "coverage_pct": cov_pct,
             "last_run_at": _iso(state.last_run_at) if state else _iso(last_geo),
             "duration_s": state.duration_s if state else None,
@@ -407,9 +594,9 @@ class DatabaseFacetManager:
             "recommended_action": "spyke geocode run" if addr_pending > 0 else "À jour",
         }
 
-    def _build_logos_facet(
+    def _build_logos_layer(
         self,
-        state: DatabaseFacetStateModel | None,
+        state: DatabaseLayerStateModel | None,
         *,
         cache_stats: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -442,7 +629,8 @@ class DatabaseFacetManager:
             "key": "logos",
             "label": "Identification des logos de clubs",
             "status": status,
-            "primary_metric": f"{with_logo_file}/{clubs_total} ({cov_pct:.1f}%)",
+            "stale_reason": None,
+            "primary_metric": f"{with_logo_file:,}/{clubs_total:,} ({cov_pct:.1f}%)",
             "coverage_pct": cov_pct,
             "last_run_at": _iso(state.last_run_at) if state else _iso(last_logo),
             "duration_s": state.duration_s if state else None,
@@ -464,44 +652,75 @@ class DatabaseFacetManager:
                 ),
             },
             "state": self._serialize_state(state),
-            "recommended_action": "spyke logos sync" if pending > 0 or with_logo_file == 0 else "À jour",
+            "recommended_action": (
+                "spyke logos sync" if pending > 0 or (clubs_total > 0 and with_logo_file == 0) else "À jour"
+            ),
         }
 
-    def _build_news_facet(self, state: DatabaseFacetStateModel | None) -> dict[str, Any]:
-        active_rows = self.session.execute(
+    def _build_news_layer(
+        self,
+        state: DatabaseLayerStateModel | None,
+        *,
+        ingestion_state: DatabaseLayerStateModel | None,
+        stats_state: DatabaseLayerStateModel | None,
+    ) -> dict[str, Any]:
+        news_agg = self.session.execute(
             select(
-                NewsItemModel.category,
-                NewsItemModel.criterion_code,
-                NewsItemModel.window_start,
-                NewsItemModel.window_end,
-                NewsItemModel.computed_at,
+                func.count(NewsItemModel.id),
+                func.min(NewsItemModel.window_start),
+                func.max(NewsItemModel.window_end),
+                func.max(NewsItemModel.computed_at),
             ).where(NewsItemModel.is_active.is_(True))
+        ).one()
+        active_count = int(news_agg[0] or 0)
+        win_start = news_agg[1]
+        win_end = news_agg[2]
+        last_comp = news_agg[3]
+
+        cat_rows = self.session.execute(
+            select(NewsItemModel.category, func.count(NewsItemModel.id))
+            .where(NewsItemModel.is_active.is_(True))
+            .group_by(NewsItemModel.category)
         ).all()
-        by_cat: dict[str, int] = {}
-        by_crit: dict[str, int] = {}
-        win_start = None
-        win_end = None
-        last_comp = None
-        for cat, crit, ws, we, c_at in active_rows:
-            by_cat[cat] = by_cat.get(cat, 0) + 1
-            by_crit[crit] = by_crit.get(crit, 0) + 1
-            win_start = ws or win_start
-            win_end = we or win_end
-            if last_comp is None or (c_at and c_at > last_comp):
-                last_comp = c_at
+        by_cat = {str(cat): int(cnt) for cat, cnt in cat_rows}
+
+        crit_rows = self.session.execute(
+            select(NewsItemModel.criterion_code, func.count(NewsItemModel.id))
+            .where(NewsItemModel.is_active.is_(True))
+            .group_by(NewsItemModel.criterion_code)
+        ).all()
+        by_crit = {str(crit): int(cnt) for crit, cnt in crit_rows}
 
         criteria_used = len(by_crit)
         criteria_total = len(NEWS_CRITERIA_REGISTRY)
+
+        news_ts = state.last_run_at if state else last_comp
+        is_stale = active_count > 0 and _is_older_than(
+            news_ts,
+            ingestion_state.last_run_at if ingestion_state else None,
+            stats_state.last_run_at if stats_state else None,
+        )
+        if active_count == 0:
+            status = "EMPTY"
+            stale_reason = None
+        elif is_stale:
+            status = "STALE"
+            stale_reason = "Données ou statistiques plus récentes que les actualités"
+        else:
+            status = "READY"
+            stale_reason = None
+
         return {
             "key": "news",
             "label": "Actualités des derniers matchs",
-            "status": "READY" if active_rows else "EMPTY",
-            "primary_metric": f"{len(active_rows)} brèves · {criteria_used}/{criteria_total} critères",
-            "coverage_pct": _pct(criteria_used, criteria_total) if active_rows else 0.0,
-            "last_run_at": _iso(state.last_run_at) if state else _iso(last_comp),
+            "status": status,
+            "stale_reason": stale_reason,
+            "primary_metric": f"{active_count} brèves · {criteria_used}/{criteria_total} critères",
+            "coverage_pct": _pct(criteria_used, criteria_total) if active_count > 0 else 0.0,
+            "last_run_at": _iso(news_ts),
             "duration_s": state.duration_s if state else None,
             "metrics": {
-                "active_items": len(active_rows),
+                "active_items": active_count,
                 "criteria_registered": criteria_total,
                 "criteria_represented": criteria_used,
                 "window_start": win_start.isoformat() if win_start else None,
@@ -510,10 +729,15 @@ class DatabaseFacetManager:
                 "by_criterion": by_crit,
             },
             "state": self._serialize_state(state),
-            "recommended_action": "spyke db news",
+            "recommended_action": "À jour" if status == "READY" else "spyke db news",
         }
 
-    def _build_roles_facet(self, state: DatabaseFacetStateModel | None) -> dict[str, Any]:
+    def _build_roles_layer(
+        self,
+        state: DatabaseLayerStateModel | None,
+        *,
+        ingestion_state: DatabaseLayerStateModel | None,
+    ) -> dict[str, Any]:
         total_players = int(
             self.session.scalar(
                 select(func.count(func.distinct(MatchPlayerModel.person_id))).select_from(MatchPlayerModel)
@@ -545,19 +769,33 @@ class DatabaseFacetManager:
         last_comp = self.session.scalar(select(func.max(PlayerRoleEstimateModel.computed_at)))
         cov_pct = _pct(resolved_players, total_players)
 
-        status = (
-            "EMPTY"
-            if total_players == 0
-            else ("READY" if total_estimated >= total_players else ("PARTIAL" if total_estimated > 0 else "PENDING"))
+        roles_ts = state.last_run_at if state else last_comp
+        is_stale = total_estimated > 0 and _is_older_than(
+            roles_ts,
+            ingestion_state.last_run_at if ingestion_state else None,
         )
+
+        stale_reason: str | None = None
+        if total_players == 0:
+            status = "EMPTY"
+        elif total_estimated == 0:
+            status = "PENDING"
+        elif total_estimated < total_players:
+            status = "PARTIAL"
+        elif is_stale:
+            status = "STALE"
+            stale_reason = "Nouvelles feuilles ingérées depuis la dernière estimation"
+        else:
+            status = "READY"
 
         return {
             "key": "player_roles",
             "label": "Estimation des rôles des joueurs",
             "status": status,
-            "primary_metric": f"{resolved_players}/{total_players} résolus ({cov_pct:.1f}%)",
+            "stale_reason": stale_reason,
+            "primary_metric": f"{resolved_players:,}/{total_players:,} résolus ({cov_pct:.1f}%)",
             "coverage_pct": cov_pct,
-            "last_run_at": _iso(state.last_run_at) if state else _iso(last_comp),
+            "last_run_at": _iso(roles_ts),
             "duration_s": state.duration_s if state else None,
             "metrics": {
                 "players_with_matches": total_players,
@@ -570,5 +808,5 @@ class DatabaseFacetManager:
                 "by_role": by_role,
             },
             "state": self._serialize_state(state),
-            "recommended_action": "spyke db roles",
+            "recommended_action": "À jour" if status == "READY" else "spyke db roles",
         }

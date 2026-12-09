@@ -21,9 +21,7 @@ from spyke.infrastructure.ffvb.dto import EntityRecord
 from spyke.infrastructure.sources.http import HttpDocument, SourceHttpClient
 from spyke.infrastructure.storage.service import ArchiveService
 
-CSV_HEADER = (
-    "Entite;Jo;Match;Date;Heure;EQA_no;EQA_nom;EQB_no;EQB_nom;Set;Score;Total;Salle\n"
-)
+CSV_HEADER = "Entite;Jo;Match;Date;Heure;EQA_no;EQA_nom;EQB_no;EQB_nom;Set;Score;Total;Salle\n"
 
 
 def _csv_payload(entity: str, match_code: str) -> bytes:
@@ -138,8 +136,7 @@ def test_calendar_importer_uses_bulk_downloader_and_parses_matches(tmp_path: Pat
     def handler(request: httpx.Request) -> httpx.Response:
         codent = request.url.params["codent"]
         payload = (
-            CSV_HEADER
-            + f"{codent};1;{codent[:3]}A001;2026-01-10;20:00;0750001;AS VILLE;"
+            CSV_HEADER + f"{codent};1;{codent[:3]}A001;2026-01-10;20:00;0750001;AS VILLE;"
             "0590002;VB PARIS;3/1;25-20,21-25,25-22,25-18;96-85;Central;\n"
         ).encode("latin-1")
         return httpx.Response(200, content=payload, headers={"content-type": "text/csv"}, request=request)
@@ -255,9 +252,7 @@ def test_current_season_calendar_ttl_refreshes_only_when_expired(tmp_path: Path)
                 transport=transport,
             )
             with archive.db.begin() as db_session:
-                entry = db_session.scalar(
-                    select(ArchiveEntryModel).where(ArchiveEntryModel.season == "2025/2026")
-                )
+                entry = db_session.scalar(select(ArchiveEntryModel).where(ArchiveEntryModel.season == "2025/2026"))
                 assert entry is not None
                 entry.fetched_at = stale_time
             res5 = await offline_dl.download(entities, ["2025/2026"])
@@ -290,13 +285,12 @@ def test_calendar_parser_handles_overlong_rows_and_unescaped_quotes(caplog: obje
         "PTPL72;05;m13A024;2023-02-04;14:00;;;;0724826;"
         "LE MANS F1/2/3, M;;;;SALLE POLYVALENTE;0;;;;0;;;;;;;;;;;;;;;;;;;;;;",
         # 41 cols: extra ';' after EQB_nom on exempt match
-        "PTCE37;03;15F009;2018-12-08;14:00;;xxxxx;0377980;"
-        "LOCHES VOLLEY-BALL;;;;;;0;;;;0;;;;;;;;;;;;;;;;;;;;;;",
+        "PTCE37;03;15F009;2018-12-08;14:00;;xxxxx;0377980;LOCHES VOLLEY-BALL;;;;;;0;;;;0;;;;;;;;;;;;;;;;;;;;;;",
         # 40 cols with literal '"' as venue (must NOT swallow next line!)
-        'PTIDF77;00;CBF002;2019-11-10;14:00;0770051;LA ROCHETTE;0779890;'
+        "PTIDF77;00;CBF002;2019-11-10;14:00;0770051;LA ROCHETTE;0779890;"
         'US LOGNES; 1/0;25-16;25-16;";0;;;;0;;;;;;;;;;;;;;;;;;;;;;',
         # Following row after '"' must still be parsed as its own match
-        'PTIDF77;00;CBF003;2019-11-10;15:00;0777942;SP BRIARD;0779890;'
+        "PTIDF77;00;CBF003;2019-11-10;15:00;0777942;SP BRIARD;0779890;"
         'US LOGNES; 0/1;8-25;8-25;";0;;;;0;;;;;;;;;;;;;;;;;;;;;;',
     ]
     payload = (header + "\n".join(rows) + "\n").encode("latin-1")

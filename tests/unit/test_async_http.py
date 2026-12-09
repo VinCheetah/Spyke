@@ -116,8 +116,7 @@ def test_pycurl_async_engine_reuses_connections_and_enforces_limits() -> None:
 
             # Subsequent requests on single/few worker threads should reuse keep-alive connections
             results = [
-                await engine.fetch("/resu/ffvolley_fdme.php", params={"codmatch": f"M{i:03d}"})
-                for i in range(6)
+                await engine.fetch("/resu/ffvolley_fdme.php", params={"codmatch": f"M{i:03d}"}) for i in range(6)
             ]
             assert all(r.status_code == 200 for r in results)
             assert any(r.timings.reused_connection for r in results)

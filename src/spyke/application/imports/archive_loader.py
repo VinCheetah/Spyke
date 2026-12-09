@@ -16,7 +16,7 @@ from spyke.application.imports.ingestion import IngestionDataset
 from spyke.application.imports.lnv import enrich_dataset_with_lnv_reports, load_lnv_reports_from_archive
 from spyke.domain.entities.organisation import Season
 from spyke.domain.enums import Echelon, RawDataCategory
-from spyke.infrastructure.ffvb.dto import ClubRecord, EntityRecord
+from spyke.infrastructure.ffvb.dto import ClubRecord, EntityRecord, PoolHeaderRecord
 from spyke.infrastructure.ffvb.parsers.adressier import AdressierParser
 from spyke.infrastructure.ffvb.parsers.calendar import CalendarParser
 from spyke.infrastructure.ffvb.parsers.clubs import ClubParser
@@ -72,6 +72,26 @@ def _parse_club_chunk(batch: list[tuple[str, str, str | None]]) -> list[ClubReco
     return out
 
 
+def _parse_pool_fdme_chunk(
+    batch: list[tuple[str, str, str, str]],
+) -> list[tuple[tuple[str, str, str], PoolHeaderRecord]]:
+    parser = FdmeParser()
+    out: list[tuple[tuple[str, str, str], PoolHeaderRecord]] = []
+    for season_code, entity_code, pool_code, path_str in batch:
+        try:
+            phr = parser.parse_pool_header_bytes(
+                Path(path_str).read_bytes(),
+                season_code=season_code,
+                entity_code=entity_code,
+                pool_code=pool_code,
+            )
+            if phr is not None:
+                out.append(((season_code, entity_code.upper(), pool_code), phr))
+        except Exception as exc:
+            logger.warning("Failed to parse archived pool FDME %s:%s:%s: %s", season_code, entity_code, pool_code, exc)
+    return out
+
+
 def load_dataset_from_archive(
     archive: ArchiveService,
     *,
@@ -80,6 +100,7 @@ def load_dataset_from_archive(
     include_entities: bool = True,
     include_clubs: bool = True,
     include_fdme: bool = True,
+    skip_fdme_keys: set[tuple[str, str, str]] | None = None,
     workers: int | None = None,
     on_phase: Callable[[str, int, float], None] | None = None,
     on_fdme_progress: Callable[[int, int], None] | None = None,
@@ -90,6 +111,9 @@ def load_dataset_from_archive(
 
     allowed_seasons = {normalize_season_code(s) for s in seasons} if seasons else None
     allowed_entities = {e.strip().upper() for e in entities} if entities else None
+    single_season = next(iter(allowed_seasons)) if allowed_seasons and len(allowed_seasons) == 1 else None
+    single_entity = next(iter(allowed_entities)) if allowed_entities and len(allowed_entities) == 1 else None
+    n_workers = workers if workers is not None else min(os.cpu_count() or 1, 8)
 
     # 1. Entities
     t0 = time.perf_counter()
@@ -149,7 +173,6 @@ def load_dataset_from_archive(
                     club_paths.append((entry.url or str(p), str(p), entry.content_type))
 
         if club_paths:
-            n_workers = workers if workers is not None else min(os.cpu_count() or 1, 8)
             if n_workers <= 1 or len(club_paths) < 80:
                 dataset.clubs = _parse_club_chunk(club_paths)
             else:
@@ -166,7 +189,11 @@ def load_dataset_from_archive(
     # 3. Competitions
     t0 = time.perf_counter()
     comp_entries, _ = archive.list_entries(
-        category=RawDataCategory.COMPETITIONS, status=ArchiveStatus.ARCHIVED, limit=None
+        category=RawDataCategory.COMPETITIONS,
+        status=ArchiveStatus.ARCHIVED,
+        season=single_season,
+        entity_code=single_entity,
+        limit=None,
     )
     comp_parser = CompetitionParser()
     for entry in comp_entries:
@@ -187,7 +214,11 @@ def load_dataset_from_archive(
     # 4. Adressiers
     t0 = time.perf_counter()
     adr_entries, _ = archive.list_entries(
-        category=RawDataCategory.ADDRESSIER, status=ArchiveStatus.ARCHIVED, limit=None
+        category=RawDataCategory.ADDRESSIER,
+        status=ArchiveStatus.ARCHIVED,
+        season=single_season,
+        entity_code=single_entity,
+        limit=None,
     )
     adr_parser = AdressierParser()
     for entry in adr_entries:
@@ -205,7 +236,13 @@ def load_dataset_from_archive(
 
     # 5. Calendars
     t0 = time.perf_counter()
-    cal_entries, _ = archive.list_entries(category=RawDataCategory.CALENDAR, status=ArchiveStatus.ARCHIVED, limit=None)
+    cal_entries, _ = archive.list_entries(
+        category=RawDataCategory.CALENDAR,
+        status=ArchiveStatus.ARCHIVED,
+        season=single_season,
+        entity_code=single_entity,
+        limit=None,
+    )
     cal_parser = CalendarParser()
     for entry in cal_entries:
         if not entry.season or not entry.entity_code:
@@ -222,13 +259,17 @@ def load_dataset_from_archive(
     if on_phase:
         on_phase("calendar", len(dataset.matches), dur)
 
-    # 6. Pool FDME 3-char header PDFs (if archived)
+    # 6. Pool FDME 3-char header PDFs (parallelized when large)
     t0 = time.perf_counter()
     pool_fdme_entries, _ = archive.list_entries(
-        category=RawDataCategory.POOL_FDME, status=ArchiveStatus.ARCHIVED, limit=None
+        category=RawDataCategory.POOL_FDME,
+        status=ArchiveStatus.ARCHIVED,
+        season=single_season,
+        entity_code=single_entity,
+        limit=None,
     )
     if pool_fdme_entries:
-        fdme_header_parser = FdmeParser()
+        pool_fdme_items: list[tuple[str, str, str, str]] = []
         for entry in pool_fdme_entries:
             if not entry.season or not entry.entity_code or not entry.competition_code or not entry.file_path:
                 continue
@@ -237,19 +278,20 @@ def load_dataset_from_archive(
             if allowed_entities and entry.entity_code.upper() not in allowed_entities:
                 continue
             path = archive.resolve_path(entry.file_path)
-            if not path.exists():
-                continue
-            try:
-                phr = fdme_header_parser.parse_pool_header_bytes(
-                    path.read_bytes(),
-                    season_code=entry.season,
-                    entity_code=entry.entity_code,
-                    pool_code=entry.competition_code,
-                )
-                if phr is not None:
-                    dataset.pool_headers[(entry.season, entry.entity_code.upper(), entry.competition_code)] = phr
-            except Exception as exc:
-                logger.warning("Failed to parse archived pool FDME %s: %s", entry.key, exc)
+            if path.exists():
+                pool_fdme_items.append((entry.season, entry.entity_code, entry.competition_code, str(path)))
+
+        if pool_fdme_items:
+            if n_workers <= 1 or len(pool_fdme_items) < 40:
+                for key, phr in _parse_pool_fdme_chunk(pool_fdme_items):
+                    dataset.pool_headers[key] = phr
+            else:
+                step = max(20, (len(pool_fdme_items) + n_workers - 1) // n_workers)
+                batches = [pool_fdme_items[i : i + step] for i in range(0, len(pool_fdme_items), step)]
+                with ProcessPoolExecutor(max_workers=n_workers) as pool:
+                    for res_batch in pool.map(_parse_pool_fdme_chunk, batches):
+                        for key, phr in res_batch:
+                            dataset.pool_headers[key] = phr
     dur = time.perf_counter() - t0
     stats.parse_durations["pool_fdme"] = dur
     if on_phase:
@@ -258,14 +300,23 @@ def load_dataset_from_archive(
     # 7. FDME PDFs (multi-process parallel parsing)
     if include_fdme:
         t0 = time.perf_counter()
-        fdme_entries, _ = archive.list_entries(category=RawDataCategory.FDME, status=ArchiveStatus.ARCHIVED, limit=None)
+        fdme_entries, _ = archive.list_entries(
+            category=RawDataCategory.FDME,
+            status=ArchiveStatus.ARCHIVED,
+            season=single_season,
+            entity_code=single_entity,
+            limit=None,
+        )
         fdme_items: list[FdmeSourceItem] = []
         for entry in fdme_entries:
             if not entry.season or not entry.entity_code or not entry.match_code or not entry.file_path:
                 continue
             if allowed_seasons and entry.season not in allowed_seasons:
                 continue
-            if allowed_entities and entry.entity_code.upper() not in allowed_entities:
+            ent_upper = entry.entity_code.strip().upper()
+            if allowed_entities and ent_upper not in allowed_entities:
+                continue
+            if skip_fdme_keys and (entry.season, ent_upper, entry.match_code.strip()) in skip_fdme_keys:
                 continue
             path = archive.resolve_path(entry.file_path)
             if path.exists():

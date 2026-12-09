@@ -243,9 +243,7 @@ class BulkFdmeDownloader:
                 )
 
             if http_status == 429:
-                controller.record_result(
-                    network_duration, is_success=False, is_rate_limit=True, status_detail="429"
-                )
+                controller.record_result(network_duration, is_success=False, is_rate_limit=True, status_detail="429")
                 if attempt < self.config.retries:
                     await asyncio.sleep(min(2**attempt, 10))
                     continue
@@ -504,28 +502,33 @@ class BulkFdmeDownloader:
                 transport=self._transport,
             )
 
+            active: set[asyncio.Task[FdmeDownloadResult]] = set()
             try:
-                async with engine:
-                    task_iter = iter(pending_tasks)
-                    active: set[asyncio.Task[FdmeDownloadResult]] = set()
-                    initial_batch = min(max(1, self.config.max_concurrency * 2), len(pending_tasks))
-                    for _ in range(initial_batch):
-                        next_task = next(task_iter, None)
-                        if next_task is None:
-                            break
-                        active.add(asyncio.create_task(self._download_one(next_task, engine, controller)))
+                if owns_engine:
+                    await engine.initialize()
+                task_iter = iter(pending_tasks)
+                initial_batch = min(max(1, self.config.max_concurrency * 2), len(pending_tasks))
+                for _ in range(initial_batch):
+                    next_task = next(task_iter, None)
+                    if next_task is None:
+                        break
+                    active.add(asyncio.create_task(self._download_one(next_task, engine, controller)))
 
-                    while active:
-                        done, active = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
-                        for completed in done:
-                            res = completed.result()
-                            results.append(res)
-                            if on_progress is not None:
-                                on_progress(res)
-                            next_task = next(task_iter, None)
-                            if next_task is not None:
-                                active.add(asyncio.create_task(self._download_one(next_task, engine, controller)))
+                while active:
+                    done, active = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+                    for completed in done:
+                        res = completed.result()
+                        results.append(res)
+                        if on_progress is not None:
+                            on_progress(res)
+                        next_task = next(task_iter, None)
+                        if next_task is not None:
+                            active.add(asyncio.create_task(self._download_one(next_task, engine, controller)))
             finally:
+                for pending_t in active:
+                    pending_t.cancel()
+                if active:
+                    await asyncio.gather(*active, return_exceptions=True)
                 if owns_engine:
                     await engine.close()
 

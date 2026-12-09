@@ -195,11 +195,14 @@ class FollowService:
         counts_by_type: dict[str, int] = defaultdict(int)
         for item in items:
             counts_by_type[item["entity_type"]] += 1
+        followed_map: dict[str, list[int]] = defaultdict(list)
+        for r in rows:
+            followed_map[r.entity_type].append(r.entity_id)
         return {
             "items": items,
             "total": len(items),
             "counts_by_type": dict(counts_by_type),
-            "followed_map": self.get_followed_map(user_id),
+            "followed_map": dict(followed_map),
         }
 
     def _hydrate_rows(self, rows: list[UserFollowModel]) -> list[dict[str, Any]]:
@@ -379,9 +382,7 @@ class FollowService:
             cp_stats = {
                 s.competition_id: s
                 for s in self.session.scalars(
-                    select(CompetitionStatisticsModel).where(
-                        CompetitionStatisticsModel.competition_id.in_(comp_ids)
-                    )
+                    select(CompetitionStatisticsModel).where(CompetitionStatisticsModel.competition_id.in_(comp_ids))
                 ).all()
             }
             for comp, season, ent in comp_rows:

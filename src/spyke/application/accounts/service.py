@@ -274,13 +274,18 @@ class AccountService:
         *,
         current_password: str | None,
         new_password: str,
+        keep_session_token: str | None = None,
     ) -> None:
-        """Set or update the user's password."""
+        """Set or update the user's password and revoke other active sessions."""
         if user.password_hash is not None and not verify_password(current_password or "", user.password_hash):
             raise AuthenticationError("Mot de passe actuel incorrect.")
         clean_new = validate_password(new_password)
         user.password_hash = hash_password(clean_new)
         user.updated_at = datetime.now(UTC)
+        stmt = delete(UserSessionModel).where(UserSessionModel.user_id == user.id)
+        if keep_session_token and keep_session_token.strip():
+            stmt = stmt.where(UserSessionModel.token_hash != hash_session_token(keep_session_token.strip()))
+        self.session.execute(stmt)
         self.session.commit()
 
     def delete_account(self, user: UserAccountModel) -> None:

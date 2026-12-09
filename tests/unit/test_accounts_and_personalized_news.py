@@ -366,14 +366,15 @@ def test_google_oauth_flow_and_account_linking() -> None:
         google_prov = next(p for p in prov["providers"] if p["provider"] == "google")
         assert google_prov["enabled"] is True
 
-        # Authorize URL redirects to Google with PKCE & state
-        auth_url, state = build_oauth_authorize_url(
+        # Authorize URL redirects to Google with PKCE & state (verifier kept out of URL)
+        auth_url, state, verifier = build_oauth_authorize_url(
             "google",
             redirect_uri="http://testserver/api/auth/oauth/google/callback",
             next_path="/following",
         )
         assert "accounts.google.com" in auth_url
         assert "code_challenge_method=S256" in auth_url
+        assert verifier not in state
 
         # Mock token + userinfo HTTP exchange via httpx.MockTransport
         def _handler(request: httpx.Request) -> httpx.Response:
@@ -398,20 +399,35 @@ def test_google_oauth_flow_and_account_linking() -> None:
                 code="mock-auth-code",
                 state=state,
                 redirect_uri="http://testserver/api/auth/oauth/google/callback",
+                code_verifier=verifier,
                 http_client=mock_http,
             )
             assert info.email == "joueur.gmail@gmail.com"
             assert info.email_verified is True
             assert next_path == "/following"
 
-        # Simulate browser hitting callback endpoint
+        # Callback without CSRF cookie is rejected
+        bad_cb = client.get(
+            "/api/auth/oauth/google/callback",
+            params={"code": "mock-code", "state": state},
+            follow_redirects=False,
+        )
+        assert bad_cb.status_code == 302
+        assert "oauth_error=" in bad_cb.headers["location"]
+
+        # Simulate browser starting OAuth login (sets HttpOnly state/verifier cookie) then hitting callback
+        login_res = client.get("/api/auth/oauth/google/login", follow_redirects=False)
+        assert login_res.status_code == 302
+        from urllib.parse import parse_qs, urlparse
+
+        cookie_state = parse_qs(urlparse(login_res.headers["location"]).query)["state"][0]
         with patch(
             "spyke.web.auth.exchange_oauth_callback",
             return_value=(info, "/following"),
         ):
             cb = client.get(
                 "/api/auth/oauth/google/callback",
-                params={"code": "mock-code", "state": state},
+                params={"code": "mock-code", "state": cookie_state},
                 follow_redirects=False,
             )
             assert cb.status_code == 302

@@ -30,7 +30,7 @@ from spyke.application.statistics import (
     get_team_season_summary,
 )
 from spyke.cli.shared.db_inspector import serialize_value
-from spyke.cli.shared.progress import format_duration, track_facet_progress
+from spyke.cli.shared.progress import format_duration, track_progress
 from spyke.domain.enums import Side
 from spyke.infrastructure.database.models.models import (
     ClubModel,
@@ -112,7 +112,7 @@ def stats_compute(
         init_database(engine)
         with (
             DatabaseSession(engine) as session,
-            track_facet_progress(
+            track_progress(
                 console,
                 phase_labels={
                     "clear_stats": "Purge tables analytiques",
@@ -983,8 +983,7 @@ def stats_pool(
         grid.add_row("Poule :", f"[bold]{escape(p_code)}[/bold] — {escape(str(p_info.get('name', '')))}")
         grid.add_row(
             "Contexte :",
-            f"{escape(str(p_info['season']))} · {escape(str(p_info['organizer']))} · "
-            f"{escape(str(p_info['division']))}",
+            f"{escape(str(p_info['season']))} · {escape(str(p_info['organizer']))} · {escape(str(p_info['division']))}",
         )
         if st:
             m = _as_dict(st.get("metrics"))

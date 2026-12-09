@@ -106,7 +106,12 @@ def sanitize_next_path(next_path: str | None, default: str = "/following") -> st
     if not next_path:
         return default
     cleaned = next_path.strip()
-    if not cleaned.startswith("/") or cleaned.startswith("//"):
+    if (
+        not cleaned.startswith("/")
+        or cleaned.startswith("//")
+        or "\\" in cleaned
+        or any(ord(ch) < 32 for ch in cleaned)
+    ):
         return default
     return cleaned
 
@@ -116,8 +121,8 @@ def build_oauth_authorize_url(
     *,
     redirect_uri: str,
     next_path: str | None = "/following",
-) -> tuple[str, str]:
-    """Build the OAuth2 authorization URL with PKCE and return ``(authorize_url, signed_state)``."""
+) -> tuple[str, str, str]:
+    """Build the OAuth2 authorization URL with PKCE and return ``(authorize_url, signed_state, code_verifier)``."""
     key = provider.strip().lower()
     spec = _PROVIDERS.get(key)
     if spec is None:
@@ -132,7 +137,6 @@ def build_oauth_authorize_url(
         {
             "provider": key,
             "nonce": secrets.token_urlsafe(12),
-            "verifier": verifier,
             "next": safe_next,
         },
         settings.secret_key,
@@ -147,7 +151,7 @@ def build_oauth_authorize_url(
         "code_challenge_method": "S256",
         **spec.extra_auth_params,
     }
-    return f"{spec.authorize_url}?{urlencode(params)}", state
+    return f"{spec.authorize_url}?{urlencode(params)}", state, verifier
 
 
 def exchange_oauth_callback(
@@ -156,6 +160,7 @@ def exchange_oauth_callback(
     code: str,
     state: str,
     redirect_uri: str,
+    code_verifier: str | None = None,
     http_client: httpx.Client | None = None,
 ) -> tuple[OAuthUserInfo, str]:
     """Validate OAuth state, exchange ``code`` for tokens, and fetch OIDC user profile.
@@ -173,7 +178,7 @@ def exchange_oauth_callback(
     state_payload = verify_oauth_state(state, settings.secret_key)
     if state_payload.get("provider") != key:
         raise ValueError("État OAuth incohérent avec le fournisseur.")
-    verifier = str(state_payload.get("verifier") or "")
+    verifier = (code_verifier or "").strip()
     next_path = sanitize_next_path(str(state_payload.get("next") or "/following"))
 
     token_data = {
@@ -216,7 +221,7 @@ def exchange_oauth_callback(
     email = str(u.get("email") or u.get("preferred_username") or "").strip().lower()
     if not sub or not email:
         raise ValueError(f"Le profil {spec.label} ne fournit pas d'identifiant ou d'adresse e-mail.")
-    email_verified = bool(u.get("email_verified", key == "microsoft"))
+    email_verified = bool(u.get("email_verified", False))
     display_name = str(u.get("name") or u.get("given_name") or email.split("@", 1)[0]).strip()
     avatar_url = str(u.get("picture") or "").strip() or None
 

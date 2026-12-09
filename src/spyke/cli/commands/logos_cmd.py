@@ -17,7 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from spyke.application.logos import ClubLogoService, LogoSourceFilter
-from spyke.cli.shared.progress import format_duration, track_facet_progress
+from spyke.cli.shared.progress import format_duration, track_progress
 from spyke.config import settings
 from spyke.infrastructure.database.session import DatabaseSession, database_url, get_engine, init_database
 
@@ -72,7 +72,7 @@ def logos_sync(
         init_database(engine)
         with (
             DatabaseSession(engine) as session,
-            track_facet_progress(
+            track_progress(
                 console,
                 phase_labels={
                     "cache_restore": "Cache auxiliaire clubs",

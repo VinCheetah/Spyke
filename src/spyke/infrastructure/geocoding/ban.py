@@ -205,12 +205,36 @@ class BanGeocoder:
                     data=data_form,
                     timeout=max(self.timeout, 30.0),
                 )
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    time.sleep(1.5)
+                    resp = self._client.post(
+                        "/search/csv/",
+                        files={"data": ("addresses.csv", buf.getvalue().encode("utf-8"), "text/csv")},
+                        data=data_form,
+                        timeout=max(self.timeout, 30.0),
+                    )
                 resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status in (429, 500, 502, 503, 504):
+                    logger.warning(
+                        "BAN batch CSV rate-limited/unavailable (HTTP %d, %d items); skipping fallback",
+                        status,
+                        len(batch),
+                    )
+                else:
+                    logger.warning(
+                        "BAN batch CSV failed (%d items): %s; falling back to single search", len(batch), exc
+                    )
+                    for it in batch:
+                        if match := self.search_one(it):
+                            results[it.key] = match
+                processed_items += len(batch)
+                if on_batch_progress is not None:
+                    on_batch_progress(processed_items, total_items)
+                continue
             except Exception as exc:
-                logger.warning("BAN batch CSV failed (%d items): %s; falling back to single search", len(batch), exc)
-                for it in batch:
-                    if match := self.search_one(it):
-                        results[it.key] = match
+                logger.warning("BAN batch CSV failed (%d items): %s; skipping batch", len(batch), exc)
                 processed_items += len(batch)
                 if on_batch_progress is not None:
                     on_batch_progress(processed_items, total_items)
@@ -312,12 +336,13 @@ class NominatimGeocoder:
                 params={"q": item.query, "format": "jsonv2", "limit": "1", "addressdetails": "1"},
                 timeout=self.timeout,
             )
-            self._last_request_ts = time.monotonic()
             resp.raise_for_status()
             rows = cast(list[dict[str, Any]], resp.json())
         except Exception as exc:
             logger.warning("Nominatim search failed for %r: %s", item.query, exc)
             return None
+        finally:
+            self._last_request_ts = time.monotonic()
 
         if not rows:
             return None

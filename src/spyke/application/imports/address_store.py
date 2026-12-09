@@ -35,9 +35,7 @@ def create_address_model(parsed: ParsedAddress) -> AddressModel:
 def find_or_create_address(session: Session, parsed: ParsedAddress) -> AddressModel:
     """Return an existing ``AddressModel`` matching ``parsed.normalized_key`` or create one."""
     if parsed.normalized_key:
-        existing = session.scalar(
-            select(AddressModel).where(AddressModel.normalized_key == parsed.normalized_key)
-        )
+        existing = session.scalar(select(AddressModel).where(AddressModel.normalized_key == parsed.normalized_key))
         if existing is not None:
             return existing
     model = create_address_model(parsed)

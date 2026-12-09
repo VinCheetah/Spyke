@@ -107,10 +107,10 @@ class AsyncHttpEngine(abc.ABC):
 
 
 class PycurlAsyncEngine(AsyncHttpEngine):
-    """Ultra-fast async HTTP engine backed by libcurl C, persistent handles, and CurlShare.
+    """Ultra-fast async HTTP engine backed by libcurl C and per-thread persistent handles.
 
     Uses a bounded ThreadPoolExecutor with per-thread persistent ``pycurl.Curl`` handles
-    sharing DNS, SSL session, and connection pools via ``pycurl.CurlShare``.
+    that safely reuse TCP keep-alive connections, TLS sessions, and DNS cache per thread.
     """
 
     def __init__(
@@ -125,7 +125,6 @@ class PycurlAsyncEngine(AsyncHttpEngine):
         super().__init__(base_url, timeout=timeout, max_bytes=max_bytes, user_agent=user_agent)
         self.worker_threads = max(1, worker_threads)
         self._executor: ThreadPoolExecutor | None = None
-        self._share: pycurl.CurlShare | None = None
         self._thread_local = threading.local()
         self._handles_lock = threading.Lock()
         self._handles: list[pycurl.Curl] = []
@@ -139,11 +138,6 @@ class PycurlAsyncEngine(AsyncHttpEngine):
             max_workers=self.worker_threads,
             thread_name_prefix="spyke-pycurl",
         )
-        share = pycurl.CurlShare()
-        share.setopt(pycurl.SH_SHARE, pycurl.LOCK_DATA_DNS)
-        share.setopt(pycurl.SH_SHARE, pycurl.LOCK_DATA_SSL_SESSION)
-        share.setopt(pycurl.SH_SHARE, pycurl.LOCK_DATA_CONNECT)
-        self._share = share
 
     async def close(self) -> None:
         if self._executor is not None:
@@ -155,16 +149,10 @@ class PycurlAsyncEngine(AsyncHttpEngine):
                 handle.close()
             self._handles.clear()
 
-        if self._share is not None:
-            self._share.close()
-            self._share = None
-
     def _get_thread_handle(self) -> pycurl.Curl:
         handle: pycurl.Curl | None = getattr(self._thread_local, "curl_handle", None)
         if handle is None:
             handle = pycurl.Curl()
-            if self._share is not None:
-                handle.setopt(pycurl.SHARE, self._share)
             handle.setopt(pycurl.FOLLOWLOCATION, 1)
             handle.setopt(pycurl.USERAGENT, self.user_agent)
             handle.setopt(pycurl.TCP_NODELAY, 1)
@@ -268,7 +256,7 @@ class PycurlAsyncEngine(AsyncHttpEngine):
         data: ParameterMapping | None = None,
         timeout: float | None = None,
     ) -> FetchResult:
-        if self._executor is None or self._share is None:
+        if self._executor is None:
             await self.initialize()
         assert self._executor is not None
 
@@ -372,16 +360,6 @@ class HttpxAsyncEngine(AsyncHttpEngine):
                 timings.ttfb = time.perf_counter() - t_start
                 content_type = response.headers.get("content-type")
                 final_url = str(response.url)
-
-                if status_code != 200:
-                    timings.total = time.perf_counter() - t_start
-                    return FetchResult(
-                        url=final_url,
-                        body=b"",
-                        status_code=status_code,
-                        content_type=content_type,
-                        timings=timings,
-                    )
 
                 t_transfer_start = time.perf_counter()
                 async for chunk in response.aiter_bytes(64 * 1024):

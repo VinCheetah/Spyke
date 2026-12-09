@@ -568,9 +568,7 @@ def extract_referees(tokens: StreamTokens) -> list[RefereeRecord]:
     ref_tokens: list[TextToken] = [
         (x, y, txt)
         for x, y, txt in tokens.texts
-        if 125.0 <= x <= 420.0
-        and 55.0 <= y <= 152.0
-        and txt not in ("APPROBATION", "Arbitres", "Juges", "Lignes")
+        if 125.0 <= x <= 420.0 and 55.0 <= y <= 152.0 and txt not in ("APPROBATION", "Arbitres", "Juges", "Lignes")
     ]
 
     referees: list[RefereeRecord] = []
@@ -998,18 +996,12 @@ def extract_sets(
     # Extract raw panels for all 5 visual set boxes first so a best-of-3 tie-break
     # printed in the 3-panel box 5 (with box 3 empty) can be mapped cleanly to Set 3.
     raw_boxes: dict[int, list[_ParsedPanel]] = {
-        box_num: [_extract_panel(tokens, geom) for geom in SET_PANELS[box_num]]
-        for box_num in range(1, 6)
+        box_num: [_extract_panel(tokens, geom) for geom in SET_PANELS[box_num]] for box_num in range(1, 6)
     }
 
     box3_has_panels = any(p.team_label is not None for p in raw_boxes[3])
     box5_has_panels = any(p.team_label is not None for p in raw_boxes[5])
-    tiebreak_in_box5 = (
-        not box3_has_panels
-        and box5_has_panels
-        and 3 in res.sets_summary
-        and 5 not in res.sets_summary
-    )
+    tiebreak_in_box5 = not box3_has_panels and box5_has_panels and 3 in res.sets_summary and 5 not in res.sets_summary
 
     sets_list: list[SetRecord] = []
     for box_num in range(1, 6):
@@ -1024,9 +1016,8 @@ def extract_sets(
             merged_p1 = _merge_set5_panels(extracted[0], extracted[2])
             if merged_p1.court_switch_score is not None:
                 # Panel 3 header prints ``Pts <Panel3_team>:<Panel2_team>``; orient to (Home, Away).
-                p3_is_home = (
-                    (merged_p1.team_label == "A" and hdr.left_is_team_a)
-                    or (merged_p1.team_label == "B" and not hdr.left_is_team_a)
+                p3_is_home = (merged_p1.team_label == "A" and hdr.left_is_team_a) or (
+                    merged_p1.team_label == "B" and not hdr.left_is_team_a
                 )
                 sw_p3, sw_p2 = merged_p1.court_switch_score
                 court_switch_score = (sw_p3, sw_p2) if p3_is_home else (sw_p2, sw_p3)
